@@ -307,6 +307,7 @@ Base.@kwdef mutable struct ExportEnv
     betas::Int = 0
     previousnodes::Int = 0
     convdepth::Int = 0
+    convlimit::Int = 1200
     binderdepth::Int = 0
     pendingchecks::Union{Nothing,Vector{PendingCheck}} = nothing
     whnfdepth::Int = 0
@@ -316,6 +317,7 @@ Base.@kwdef mutable struct ExportEnv
     probeepoch::UInt64 = 0
     probemisses::Vector{Union{Nothing,ProbeMiss}} = fill(nothing,2048)
     parametersfirst::Bool = false
+    forwardcongruence::Bool = false
     switchfuel::Int = 0
     quot::Dict{String,Int32} = Dict()
     native::NameTable{Symbol} = NameTable{Symbol}()

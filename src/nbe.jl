@@ -1351,7 +1351,7 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
         a === b && return true
         ah,bh = headval(a),headval(b)
         e.parametersfirst && constructorclash(e,a,b,2) && return false
-        e.convdepth > 1200 && decline("conversion depth limit")
+        e.convdepth > e.convlimit && decline("conversion depth limit")
         if e.parametersfirst && a isa VConst && b isa VApp && e.declarations[a.name].body != 0
             speculate(meetconstant,e,a,b) && return true
         elseif e.parametersfirst && b isa VConst && a isa VApp && e.declarations[b.name].body != 0
@@ -1430,8 +1430,10 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
                 # argument before comparing the parameters that determine it.
                 # Speculative probes have their own, much smaller fuel budget.
                 mask = proofs && ah isa VConst ? e.proofargs[ah.name] : UInt64(0)
-                if parametersfirst(e) && deltaheight(e,a) >= 0
+                if (parametersfirst(e) || e.forwardcongruence) && deltaheight(e,a) >= 0
                     speculate(sameargs,e,a,b,k,mask) && return true
+                elseif e.forwardcongruence && sameargs(e,a,b,k,mask)
+                    return true
                 else
                     x,y = a,b
                     while x isa VApp && y isa VApp
@@ -1733,26 +1735,47 @@ function checkdecl!(e,kind,data)
             ("conversion step limit","conversion depth limit","beta reduction limit") &&
             kind in ("def","thm","opaque","axiom") || rethrow()
         previouslimit = e.probelimit
-        e.parametersfirst = true
+        previousdepth = e.convlimit
+        if err.message == "conversion depth limit"
+            # Some open arithmetic conversions need thousands of congruence
+            # frames. Use the larger bound only for the resource retry.
+            e.convlimit = max(previousdepth,4096)
+        end
         try
             # A small declaration may demand a long closed computation.
-            # Allow a longer retry within the per-declaration ceiling.
             multiplier = err.message == "beta reduction limit" ? 4 : 2
             retrybudget = min(multiplier*budget,80_000_000)
-            try
-                return verifydecl!(e,kind,data,retrybudget)
-            catch retryerr
-                retryerr isa Verdict && retryerr.code == 2 &&
-                    retryerr.message == "conversion step limit" || rethrow()
-                haskey(e.declarations,name(e,data["name"])) && rethrow()
+            shortprobe = min(previouslimit,64)
+            # Short probes favor unfolding. Long probes can establish
+            # congruence without expanding large dependent arguments.
+            for (limit,order,forward,steps) in (
+                (previouslimit,true,false,retrybudget),
+                (shortprobe,true,false,retrybudget),
+                (max(previouslimit,16384),true,false,retrybudget),
+                (shortprobe,false,false,min(4*budget,80_000_000)),
+                (shortprobe,false,true,min(8*budget,80_000_000)),
+            )
+                e.parametersfirst = order
+                e.forwardcongruence = forward
+                e.probelimit = limit
+                if !order
+                    resetgroupcache!(e)
+                    empty!(e.evaluations)
+                    empty!(e.checkedtypes)
+                end
+                try
+                    return verifydecl!(e,kind,data,steps)
+                catch retryerr
+                    retryerr isa Verdict && retryerr.code == 2 &&
+                        retryerr.message == "conversion step limit" && !forward || rethrow()
+                    haskey(e.declarations,name(e,data["name"])) && rethrow()
+                end
             end
-            # Large typeclass comparisons can spend the entire retry on
-            # inconclusive congruence probes. Reserve more fuel for unfolding.
-            e.probelimit = min(previouslimit,64)
-            verifydecl!(e,kind,data,retrybudget)
         finally
             e.probelimit = previouslimit
+            e.convlimit = previousdepth
             e.parametersfirst = false
+            e.forwardcongruence = false
         end
     finally
         e.openvalues = previous

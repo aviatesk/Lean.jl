@@ -762,7 +762,7 @@ parametersfirst(e) = e.parametersfirst || (e.speculative ? e.probeparametersfirs
 function speculate(f,e,args...)
     e.speculative && return f(e,args...)
     before = e.fuel
-    allowance = min(1500,before)
+    allowance = min(e.probelimit,before)
     beta = e.betas
     trialbeta = min(2allowance,beta)
     # Keep the surrounding argument order while the probe uses its own fuel.
@@ -1732,13 +1732,26 @@ function checkdecl!(e,kind,data)
         err isa Verdict && err.code == 2 && err.message in
             ("conversion step limit","conversion depth limit","beta reduction limit") &&
             kind in ("def","thm","opaque","axiom") || rethrow()
+        previouslimit = e.probelimit
         e.parametersfirst = true
         try
             # A small declaration may demand a long closed computation.
             # Allow a longer retry within the per-declaration ceiling.
             multiplier = err.message == "beta reduction limit" ? 4 : 2
-            verifydecl!(e,kind,data,min(multiplier*budget,80_000_000))
+            retrybudget = min(multiplier*budget,80_000_000)
+            try
+                return verifydecl!(e,kind,data,retrybudget)
+            catch retryerr
+                retryerr isa Verdict && retryerr.code == 2 &&
+                    retryerr.message == "conversion step limit" || rethrow()
+                haskey(e.declarations,name(e,data["name"])) && rethrow()
+            end
+            # Large typeclass comparisons can spend the entire retry on
+            # inconclusive congruence probes. Reserve more fuel for unfolding.
+            e.probelimit = min(previouslimit,64)
+            verifydecl!(e,kind,data,retrybudget)
         finally
+            e.probelimit = previouslimit
             e.parametersfirst = false
         end
     finally

@@ -1076,6 +1076,9 @@ end
     end
     e.fuel = e.betas = 400
     e.parametersfirst = false
+    e.probelimit = 64
+    @test K.speculate(env -> (env.fuel,env.betas),e) == (64,128)
+    @test e.fuel == e.betas == 400
     @test !K.speculate(env -> K.decline("conversion step limit"),e)
     @test !e.parametersfirst && !e.speculative && !e.probeparametersfirst
 end
@@ -1120,6 +1123,17 @@ end
     i = only(findall(line -> startswith(line,"{\"inductive\":") && occursin("\"numNested\":1",line),rows))
     d = JSON.parse(rows[i])["inductive"]
     d["recs"][1]["numParams"] = 0
+    rows[i] = JSON.json(Dict("inductive"=>d))
+    @test verdict(join(rows,"\n")) == 1
+end
+
+@testset "inductive index telescope behind a definition" begin
+    path = joinpath(@__DIR__,"fixtures","indexed-alias.ndjson")
+    @test open(K.check,path) > 0
+    rows = readlines(path)
+    i = only(findall(line -> startswith(line,"{\"inductive\":"),rows))
+    d = JSON.parse(rows[i])["inductive"]
+    d["types"][1]["numIndices"] += 1
     rows[i] = JSON.json(Dict("inductive"=>d))
     @test verdict(join(rows,"\n")) == 1
 end

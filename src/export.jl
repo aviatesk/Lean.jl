@@ -312,6 +312,7 @@ Base.@kwdef mutable struct ExportEnv
     whnfdepth::Int = 0
     speculative::Bool = false
     probeparametersfirst::Bool = false
+    probelimit::Int = 1500
     probeepoch::UInt64 = 0
     probemisses::Vector{Union{Nothing,ProbeMiss}} = fill(nothing,2048)
     parametersfirst::Bool = false

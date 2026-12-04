@@ -164,6 +164,7 @@ end
 function telescope(e,v,n,counter)
     xs = VVar[]
     for _ in 1:n
+        v isa VBinder || (v = whnf(e,v))
         v isa VBinder && v.pi || reject("inductive telescope is too short")
         x = fresh!(counter,v.dom)
         push!(xs,x)
@@ -218,6 +219,7 @@ function inductive!(e,d)
     fresh = Ref(0)
     params,indexTy = telescope(e,evaluate(e,decl.ty,s),np,fresh)
     indices,terminal = telescope(e,indexTy,ni,fresh)
+    terminal isa VSort || (terminal = whnf(e,terminal))
     terminal isa VSort || reject("family does not return a sort")
     e.declarations[id] = decl
     constructors = d["ctors"]

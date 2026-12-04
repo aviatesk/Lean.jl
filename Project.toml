@@ -1,0 +1,19 @@
+name = "JuliaProject"
+uuid = "156f8ef4-0c37-49b4-83bb-f13ef15f37bd"
+version = "0.1.0"
+
+[deps]
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+
+[compat]
+PrecompileTools = "1"
+JSON = "1.13.4"
+julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

@@ -1,10 +1,10 @@
-using JuliaProject, Profile
+using Lean, Profile
 
 function allocations(path, typename=nothing)
     Profile.Allocs.clear()
     rate = 0.00005
-    Profile.Allocs.@profile sample_rate=rate open(JuliaProject.check,path)
-    src = dirname(pathof(JuliaProject))
+    Profile.Allocs.@profile sample_rate=rate Lean.check(path)
+    src = dirname(pathof(Lean))
     if !isnothing(typename)
         callers = Dict{String,Int}()
         for sample in Profile.Allocs.fetch().allocs
@@ -46,19 +46,19 @@ end
 function declarations(path)
     samples = Tuple{Int64,Int,Int32}[]
     env = open(path) do io
-        JuliaProject.readexport(io) do env, kind, data
+        Lean.readexport(io) do env, kind, data
             start = ccall(:clock,Clong,())
-            bytes = @allocated JuliaProject.checkgroup!(env,kind,data)
+            bytes = @allocated Lean.checkgroup!(env,kind,data)
             elapsed = ccall(:clock,Clong,()) - start
-            id = kind == "inductive" ? first(JuliaProject.groupnames(env,kind,data)) :
-                                       JuliaProject.name(env,data["name"])
+            id = kind == "inductive" ? first(Lean.groupnames(env,kind,data)) :
+                                       Lean.name(env,data["name"])
             push!(samples,(elapsed,bytes,id))
         end
     end
     sort!(samples,by=first,rev=true)
     println("CPU seconds\tallocated bytes\tdeclaration")
     for (ticks,bytes,id) in Iterators.take(samples,30)
-        println(ticks/1e6,'\t',bytes,'\t',JuliaProject.qualified(env,id))
+        println(ticks/1e6,'\t',bytes,'\t',Lean.qualified(env,id))
     end
     println("total CPU seconds inside ",length(samples)," declaration groups = ",
             sum(first,samples;init=Int64(0))/1e6)
@@ -67,9 +67,9 @@ end
 function run(mode, path)
     open(path) do io
         if mode == "import"
-            JuliaProject.readexport((env, kind, data) -> nothing, io)
+            Lean.readexport((env, kind, data) -> nothing, io)
         elseif mode == "check"
-            JuliaProject.check(io)
+            Lean.check(io)
         else
             error("expected import or check")
         end
@@ -81,7 +81,7 @@ length(ARGS) in (2,3) || error("expected MODE PATH [ALLOCATION_TYPE]")
 mode, path = ARGS
 length(ARGS) == 3 && mode != "allocations" && error("a type filter requires allocations mode")
 if mode in ("declarations","allocations")
-    open(JuliaProject.check,path)
+    Lean.check(path)
     GC.gc()
     mode == "declarations" ? declarations(path) : allocations(path, length(ARGS) == 3 ? ARGS[3] : nothing)
     exit()

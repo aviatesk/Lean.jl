@@ -17,9 +17,6 @@ function checkpartition(data,worker,jobs)
 end
 
 function checkparallel(path,jobs)
-    1 <= jobs <= Threads.nthreads() || error("--jobs requires 1 to $(Threads.nthreads()) Julia threads")
-    jobs == 1 && return open(check,path)
-
     # All workers read the same byte snapshot and own their mutable kernel
     # state. Concurrent writes to the source file cannot split their input.
     data = read(path)

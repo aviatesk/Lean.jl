@@ -7,6 +7,7 @@
 /result
 /result-*
 /PROMPT.md
+/Manifest.toml
 
 # Local exports, logs, and profiles
 /*.ndjson

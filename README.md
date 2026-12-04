@@ -5,7 +5,7 @@ Lean.jl is a Lean kernel checker written in Julia. It checks declarations from
 
 It has checked the complete Lean 4.36.0 Init, Std, and Mathlib exports. In one
 single-core run, it checked Mathlib's 739,167 declaration groups in 9 minutes
-and 2 seconds, including Julia startup and JIT compilation.
+and 2 seconds, including Julia startup and JIT compilation. [Benchmark revision](https://github.com/tani/Lean.jl/commit/99aa8e5).
 
 ## Quick start
 
@@ -13,8 +13,22 @@ Use Julia and the Lean 4.36.0 toolchain with `leanexport` (NDJSON format 3.1.0).
 On Linux, `nix develop` provides Julia, elan, Python, and perf.
 
 ```sh
-julia --project=. -e 'using Pkg; Pkg.instantiate()'
 elan run leanprover/lean4:v4.36.0 leanexport Init > Init.ndjson
+julia --project=.
+```
+
+```julia-repl
+julia> using Lean
+
+julia> Lean.check("Init.ndjson")
+```
+
+`Lean.check` returns the number of declaration groups checked and throws
+`Lean.Verdict` for rejected or unsupported exports. It also accepts an open
+`IO` stream, which remains open after the call. Use `?Lean.check` for details.
+Lean loads from source and compiles methods as needed in the current session.
+
+```sh
 julia --project=. bin/check.jl Init.ndjson
 ```
 
@@ -24,7 +38,7 @@ or resource limit, and an internal error, respectively.
 
 ## Single-thread benchmarks
 
-Both checkers verified the same Lean 4.36.0 NDJSON files on one ARM64 core.
+At the benchmark revision, both checkers verified the same Lean 4.36.0 NDJSON files on one ARM64 core.
 Times are medians of three fresh processes and include startup, NDJSON parsing,
 and kernel verification. Lean.jl used a populated package cache, and its times
 include JIT compilation.
@@ -59,6 +73,9 @@ julia --project=. bench/profile.jl declarations Std.ndjson
 Parallel verification is available for development. Each worker checks
 declaration types and transparent definitions, and the workers divide the
 theorem and opaque bodies among themselves.
+
+In a Julia session started with `--threads=4`, use
+`Lean.check("Mathlib.ndjson"; jobs=4)`.
 
 ```sh
 julia --threads=4 --project=. bin/check.jl --jobs 4 Mathlib.ndjson

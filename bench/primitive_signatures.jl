@@ -1,7 +1,7 @@
 # Use an official, pinned leanexport binary to generate the input described
 # in README. Send the output to a temporary file before replacing the table.
-using JuliaProject, JSON
-const K = JuliaProject
+using Lean, JSON
+const K = Lean
 const NAT_OPS = ("div","mod","gcd","land","lor","xor","shiftLeft","shiftRight")
 const INT_OPS = ("add","sub","mul","neg")
 const OPS = Set(JSON.json([type,op]) for (type,operations) in (("Nat",NAT_OPS),("Int",INT_OPS)) for op in operations)

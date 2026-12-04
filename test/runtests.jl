@@ -1,7 +1,9 @@
-using Test, JuliaProject, JSON
+using Test, Lean, JSON
 
-const K = JuliaProject
+const K = Lean
 const HEADER = """{"meta":{"format":{"version":"3.1.0"}}}"""
+include("api.jl")
+
 function verdict(text)
     try
         K.check(IOBuffer(text))
@@ -1118,7 +1120,7 @@ end
 
 @testset "parameterized nested recursors" begin
     path = joinpath(@__DIR__,"fixtures","param-tree.ndjson")
-    @test open(K.check,path) > 0
+    @test K.check(path) > 0
     rows = readlines(path)
     i = only(findall(line -> startswith(line,"{\"inductive\":") && occursin("\"numNested\":1",line),rows))
     d = JSON.parse(rows[i])["inductive"]
@@ -1129,7 +1131,7 @@ end
 
 @testset "inductive index telescope behind a definition" begin
     path = joinpath(@__DIR__,"fixtures","indexed-alias.ndjson")
-    @test open(K.check,path) > 0
+    @test K.check(path) > 0
     rows = readlines(path)
     i = only(findall(line -> startswith(line,"{\"inductive\":"),rows))
     d = JSON.parse(rows[i])["inductive"]
@@ -1140,7 +1142,7 @@ end
 
 @testset "mutual recursors with nested containers and indices" begin
     path = joinpath(@__DIR__,"fixtures","mutual-tree.ndjson")
-    @test open(K.check,path) > 0
+    @test K.check(path) > 0
     env = open(path) do io
         K.readexport(K.checkgroup!,io)
     end
@@ -1189,7 +1191,7 @@ end
         mktemp() do path,io
             write(io,bad)
             flush(io)
-            @test_throws K.Verdict K.checkparallel(path,2)
+            @test_throws K.Verdict K.check(path; jobs=2)
         end
     end
 end

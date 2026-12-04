@@ -1,4 +1,4 @@
-using JuliaProject
+using Lean
 
 function suite(root, group="")
     wrong = 0
@@ -8,10 +8,10 @@ function suite(root, group="")
             endswith(file,".ndjson") || continue
             path = joinpath(dir,file)
             result = try
-                open(JuliaProject.check,path)
+                Lean.check(path)
                 0
             catch err
-                if !(err isa JuliaProject.Verdict)
+                if !(err isa Lean.Verdict)
                     println(stderr,"internal error in ",relpath(path,root))
                     rethrow()
                 end

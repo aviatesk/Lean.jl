@@ -1,4 +1,4 @@
-using JuliaProject
+using Lean
 
 @inline function scalarnewline(chunk,start)
     @inbounds for i in start:sizeof(chunk)
@@ -33,7 +33,7 @@ function (s::NibbleFinder)(chunk,start)
     end
     while s.bits == 0
         if s.offset+15 > sizeof(chunk)
-            return JuliaProject.findnewline(chunk,max(start,s.offset))
+            return Lean.findnewline(chunk,max(start,s.offset))
         end
         GC.@preserve chunk s.bits = nibbles16(UInt(pointer(chunk,s.offset)))
         s.offset += 16
@@ -46,11 +46,11 @@ end
 function workload(mode,path,newline)
     open(path) do io
         if mode == "import"
-            e = JuliaProject.readexport((e,kind,data)->nothing,io,newline)
+            e = Lean.readexport((e,kind,data)->nothing,io,newline)
             return length(e.nodes)
         end
         count = Ref(0)
-        JuliaProject.eachrecord(io,newline) do record
+        Lean.eachrecord(io,newline) do record
             count[] += 1
         end
         count[]
@@ -62,7 +62,7 @@ cpuclock() = ccall(:clock,Clong,()) / 1e6
 function compare(path,repeats)
     repeats >= 1 || error("positive number of repeats required")
     for mode in ("scan","import")
-        methods = (("scalar",scalarnewline),("memchr",JuliaProject.findnewline))
+        methods = (("scalar",scalarnewline),("memchr",Lean.findnewline))
         if Sys.ARCH == :aarch64 && Base.ENDIAN_BOM == 0x04030201
             methods = (methods...,("nibbles16",NibbleFinder(1,0)))
         end

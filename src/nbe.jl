@@ -146,9 +146,11 @@ function delay(e,id,s,binderdomain=false)::Value
     if n.tag in (App,LetTerm,Proj) || (binderdomain && n.tag in (Pi,Lam))
         if e.facts[id].support == 0
             key = (id,termsubstid(e,id,s))
-            return get!(e.delayed,key) do
-                Delayed(e,id,isnothing(s.ctx) ? s : rescope(s,nothing),nothing)
-            end
+            hit = get(e.delayed,key,nothing)
+            isnothing(hit) || return hit
+            thunk = Delayed(e,id,isnothing(s.ctx) ? s : rescope(s,nothing),nothing)
+            e.delayed[key] = thunk
+            return thunk
         elseif e.facts[id].support <= 63
             return capturedvalue(openthunk,e,id,s,e.openthunks)
         elseif e.facts[id].uses == 2
@@ -229,6 +231,18 @@ function enter(e, b::VBinder, arg::Value)::Value
     b.lastarg,b.lastresult = arg,result
     result
 end
+@inline function applicationhash(@nospecialize(v::Value))
+    if v isa Union{Delayed,VBinder,VApp,VVar,VProj}
+        return UInt(pointer_from_objref(v)) >> 4
+    elseif v isa VConst
+        return UInt(v.name) * 0x94d049bb133111eb ⊻ (UInt(pointer_from_objref(v.levels)) >> 4)
+    elseif v isa VSort
+        return UInt(v.level)
+    elseif v isa VSmallNat
+        return v.value
+    end
+    objectid(v)
+end
 function applyval(e, fn::Value, arg::Value)::Value
     Base.@nospecialize fn arg
     fn = force(fn)
@@ -242,13 +256,8 @@ function applyval(e, fn::Value, arg::Value)::Value
     # Pointer identity is checked on every hit, including hash collisions.
     # Both objects in this common pair are mutable. Their aligned addresses
     # suffice to select a slot; only the stored references establish a hit.
-    hash = if fn isa VApp && arg isa Delayed
-        f = UInt(pointer_from_objref(fn)) >> 4
-        a = UInt(pointer_from_objref(arg)) >> 4
-        f * 0x9e3779b97f4a7c15 ⊻ bitrotate(a * 0xbf58476d1ce4e5b9,25)
-    else
-        objectid(fn) ⊻ bitrotate(objectid(arg),17)
-    end
+    hash = applicationhash(fn) * 0x9e3779b97f4a7c15 ⊻
+           bitrotate(applicationhash(arg) * 0xbf58476d1ce4e5b9,25)
     i = 1 + Int(hash & UInt(length(e.applications)-1))
     # Zero marks a vacant slot. A matching tag still needs both identity checks.
     tag = (hash >> 32) % UInt8 | UInt8(1)
@@ -1330,6 +1339,53 @@ function sameopenexpr(e,i,si,j,sj,budget)::Bool
     false
 end
 
+# Fully applied inductive families are types with irreducible heads.
+function distinctfamilies(e,a,b,ah,bh)
+    ah isa VConst && bh isa VConst && ah.name != bh.name || return false
+    left = get(e.families,ah.name,nothing)
+    isnothing(left) && return false
+    right = get(e.families,bh.name,nothing)
+    isnothing(right) && return false
+    (a isa VApp ? a.arity : 0) == left[1]+left[2] &&
+        (b isa VApp ? b.arity : 0) == right[1]+right[2]
+end
+
+# Use proof irrelevance before unfolding terms whose heads establish that
+# their values inhabit Prop. The comparison still checks both proof types.
+@inline function knownproofhead(e,@nospecialize(h::Value))
+    if h isa VConst
+        return h.name in e.proofheads
+    elseif h isa VVar
+        ty = h.ty
+        head = headval(ty)
+        if head isa VConst
+            return get(e.predicates,head.name,-1) == (ty isa VApp ? ty.arity : 0)
+        elseif head isa VVar && ty === head && head.ty isa VSort
+            return ueq(e.universes,head.ty.level,ZERO)
+        end
+    elseif h isa VProj
+        st = get(e.structures,h.name,nothing)
+        return !isnothing(st) && !iszero((e.proofargs[st.ctor] >> (st.nparams+h.index)) & 1)
+    end
+    false
+end
+
+# For a suspended application of a known proof constant, its type can
+# establish equality without materializing the application spine.
+function suspendedproof(e,thunk::Delayed)
+    isnothing(thunk.result) || return false
+    node = e.nodes[thunk.expr]
+    for _ in 1:16
+        if node.tag == ConstTerm
+            return node.a in e.proofheads
+        elseif node.tag != App
+            break
+        end
+        node = e.nodes[node.a]
+    end
+    false
+end
+
 function comparecore(e,a::Value,b::Value,k,proofs)::Bool
     Base.@nospecialize a b
     while true
@@ -1347,9 +1403,18 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
                     sameopenexpr(e,na.b,a.scope,nb.b,b.scope,budget) && return true
             end
         end
+        if proofs && !isnothing(e.valuedomains) &&
+           ((a isa Delayed && suspendedproof(e,a)) || (b isa Delayed && suspendedproof(e,b)))
+            ta,tb = neutraltype(e,a),neutraltype(e,b)
+            if !isnothing(ta) && !isnothing(tb)
+                return compareval(e,ta,tb,k;proofs=false)
+            end
+        end
         a,b = force(a),force(b)
         a === b && return true
         ah,bh = headval(a),headval(b)
+        (e.speculative || e.fuel < e.switchfuel) &&
+            distinctfamilies(e,a,b,ah,bh) && return false
         e.parametersfirst && constructorclash(e,a,b,2) && return false
         e.convdepth > e.convlimit && decline("conversion depth limit")
         if e.parametersfirst && a isa VConst && b isa VApp && e.declarations[a.name].body != 0
@@ -1363,8 +1428,7 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
             result = speculate(sameoffset,e,a,b)
             result isa Some && return something(result)
         end
-        if proofs && ((ah isa VConst && ah.name in e.proofheads) ||
-                      (bh isa VConst && bh.name in e.proofheads))
+        if proofs && (knownproofhead(e,ah) || knownproofhead(e,bh))
             ta,tb = neutraltype(e,a),neutraltype(e,b)
             if !isnothing(ta) && !isnothing(tb)
                 return compareval(e,ta,tb,k;proofs=false)
@@ -1430,7 +1494,11 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
                 # argument before comparing the parameters that determine it.
                 # Speculative probes have their own, much smaller fuel budget.
                 mask = proofs && ah isa VConst ? e.proofargs[ah.name] : UInt64(0)
-                if (parametersfirst(e) || e.forwardcongruence) && deltaheight(e,a) >= 0
+                decl = ah isa VConst ? e.declarations[ah.name] : nothing
+                if !isnothing(decl) && !iszero(decl.unusedargs) && a.arity >= decl.lambdas
+                    speculate(sameargs,e,a,b,k,decl.unusedargs) && return true
+                end
+                if (parametersfirst(e) || e.forwardcongruence) && !isnothing(decl) && decl.body != 0
                     speculate(sameargs,e,a,b,k,mask) && return true
                 elseif e.forwardcongruence && sameargs(e,a,b,k,mask)
                     return true
@@ -1568,6 +1636,19 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
 end
 function neutraltype(e,v::Value)::Union{Nothing,Value}
     Base.@nospecialize v
+    cache = e.valuedomains
+    if !isnothing(cache) && v isa Union{VApp,VProj,Delayed,VConst}
+        prior = get(cache,v,v)
+        prior === v || return prior
+        ty = inferneutraltype(e,v)
+        isnothing(ty) || (cache[v] = ty)
+        return ty
+    end
+    inferneutraltype(e,v)
+end
+
+function inferneutraltype(e,v::Value)::Union{Nothing,Value}
+    Base.@nospecialize v
     v isa Delayed && return infer(e,v.expr,v.scope,false)
     v isa VVar && return v.ty
     v isa VNat && return VConst(first(e.nat),NOLEVELS)
@@ -1679,6 +1760,30 @@ function predicatearity(e,id)
     end
     n.tag == SortTerm && n.a == ZERO ? arity : -1
 end
+# Identify the arguments unused by the body and by the domains of all
+# retained arguments. The domain closure lets congruence compare retained
+# arguments at the same dependent types even when a skipped argument differs.
+function irrelevantargs(e,body)
+    body == 0 && return (UInt64(0),UInt8(0))
+    n = e.nodes[body]
+    n.tag == Lam || return (UInt64(0),UInt8(0))
+    domains = UInt64[]
+    while n.tag == Lam
+        length(domains) < 64 || return (UInt64(0),UInt8(0))
+        push!(domains,e.facts[n.a].mask)
+        body = n.b
+        n = e.nodes[body]
+    end
+    count = length(domains)
+    used = bitreverse(e.facts[body].mask) >> (64-count)
+    for i in count:-1:2
+        if !iszero((used >> (i-1)) & 1)
+            used |= bitreverse(domains[i]) >> (65-i)
+        end
+    end
+    ((typemax(UInt64) >> (64-count)) & ~used,UInt8(count))
+end
+
 function proofdomain(e,id,locals)
     n = e.nodes[id]
     if n.tag == Pi
@@ -1737,21 +1842,23 @@ function checkdecl!(e,kind,data)
     newnodes = length(e.nodes)-e.previousnodes
     budget = clamp(512 * newnodes,5_000_000,80_000_000)
     e.previousnodes = length(e.nodes)
+    ordinary = kind in ("def","thm","opaque","axiom")
+    firstbudget = ordinary && newnodes < 32768 ? min(budget,750_000) : budget
     # Very large bodies revisit open expressions under many bindings. Isolate
     # their evaluations so the next declaration can reuse the ordinary table.
     previous = e.openvalues
     if newnodes >= 32768 && kind in ("def","thm","opaque")
-        e.openvalues = CaptureCache(32768)
+        e.openvalues = CaptureCache(max(length(previous.keys),32768))
     end
     try
-        verifydecl!(e,kind,data,budget)
+        verifydecl!(e,kind,data,firstbudget)
     catch err
         # A reducible applied constant can be compared by congruence or by
         # unfolding. Retry the ordinary declaration from fresh conversion caches
         # when the first choice exhausts its budget before publishing it.
         err isa Verdict && err.code == 2 && err.message in
             ("conversion step limit","conversion depth limit","beta reduction limit") &&
-            kind in ("def","thm","opaque","axiom") || rethrow()
+            ordinary || rethrow()
         previouslimit = e.probelimit
         previousdepth = e.convlimit
         if err.message == "conversion depth limit"
@@ -1766,10 +1873,16 @@ function checkdecl!(e,kind,data)
             shortprobe = min(previouslimit,64)
             # Short probes favor unfolding. Long probes can establish
             # congruence without expanding large dependent arguments.
+            wideprobe = max(previouslimit,16384)
             for (limit,order,forward,steps) in (
+                (shortprobe,true,false,1_500_000),
+                (wideprobe,true,false,750_000),
+                (previouslimit,true,false,750_000),
+                (shortprobe,false,false,1_500_000),
+                (previouslimit,false,false,budget),
                 (previouslimit,true,false,retrybudget),
                 (shortprobe,true,false,retrybudget),
-                (max(previouslimit,16384),true,false,retrybudget),
+                (wideprobe,true,false,retrybudget),
                 (shortprobe,false,false,min(4*budget,80_000_000)),
                 (shortprobe,false,true,min(8*budget,80_000_000)),
             )
@@ -1785,7 +1898,11 @@ function checkdecl!(e,kind,data)
                     return verifydecl!(e,kind,data,steps)
                 catch retryerr
                     retryerr isa Verdict && retryerr.code == 2 &&
-                        retryerr.message == "conversion step limit" && !forward || rethrow()
+                        retryerr.message in ("conversion step limit","conversion depth limit","beta reduction limit") &&
+                        !forward || rethrow()
+                    if retryerr.message == "conversion depth limit"
+                        e.convlimit = max(e.convlimit,4096)
+                    end
                     haskey(e.declarations,name(e,data["name"])) && rethrow()
                 end
             end
@@ -1817,6 +1934,7 @@ function resetgroupcache!(e)
     clearslots!(e.freshbindings,e.freshslots)
     empty!(e.delayed)
     empty!(e.equalvalues)
+    isnothing(e.valuedomains) || empty!(e.valuedomains)
     clearapplications!(e)
     clearcaptures!(e.openvalues)
     clearcaptures!(e.openthunks)
@@ -1824,7 +1942,9 @@ function resetgroupcache!(e)
 end
 function trimcache!(e)
     length(e.delayed) > 4096 && empty!(e.delayed)
-    length(e.equalvalues) > 8192 && empty!(e.equalvalues)
+    length(e.equalvalues) > length(e.equalvalues.keys) ÷ 2 && empty!(e.equalvalues)
+    cache = e.valuedomains
+    !isnothing(cache) && length(cache) > length(cache.keys) ÷ 2 && empty!(cache)
     length(e.appslots) > length(e.applications) ÷ 2 && clearapplications!(e)
     length(e.freshslots) > length(e.freshbindings) ÷ 2 && clearslots!(e.freshbindings,e.freshslots)
     for cache in (e.openvalues,e.openthunks,e.opentypes)
@@ -1873,16 +1993,16 @@ function verifydecl!(e,kind,data,budget)
     body = Int32(0)
     if kind != "axiom"
         value = term(e,data["value"])
-        expected = evaluate(e,ty,s)
         if kind == "thm"
             ueq(e.universes,lev,ZERO) || reject("theorem type is not a proposition")
         end
-        checkterm(e,value,s,expected)
+        checkterm(e,value,s,evaluate(e,ty,s))
         kind == "def" && (body = value)
     end
     hint = get(data,"hints","opaque")
     height = hint isa AbstractDict ? Int(nat(hint["regular"]))+1 : hint == "abbrev" ? typemax(Int) : 0
-    e.declarations[id] = Declaration(params,ty,body,height,projectionbody(e,body),casesbody(e,body))
+    unused,lambdas = irrelevantargs(e,body)
+    e.declarations[id] = Declaration(params,ty,body,height,projectionbody(e,body),casesbody(e,body),unused,lambdas)
     ueq(e.universes,lev,ZERO) && push!(e.proofheads,id)
     if body != 0
         certifyop!(e,id)

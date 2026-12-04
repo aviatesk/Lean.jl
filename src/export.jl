@@ -69,7 +69,10 @@ struct Declaration
     height::Int
     projection::Union{Nothing,FieldProjection}
     cases::Union{Nothing,CaseAnalysis}
+    unusedargs::UInt64
+    lambdas::UInt8
 end
+Declaration(p,t,b,h,projection,cases) = Declaration(p,t,b,h,projection,cases,0,0)
 Declaration(p,t,b,h) = Declaration(p,t,b,h,nothing,nothing)
 Declaration(p,t,b) = Declaration(p,t,b,0)
 struct ComputationRule
@@ -214,6 +217,7 @@ end
     c
 end
 Base.length(c::ClosedValues) = length(c.slots)+length(c.overflow)
+Base.isempty(c::ClosedValues) = isempty(c.slots) && isempty(c.overflow)
 function Base.empty!(c::ClosedValues)
     for i in c.slots
         @inbounds c.keys[i] = 0
@@ -330,7 +334,7 @@ Base.@kwdef mutable struct ExportEnv
     substitutions::Dict{Tuple{Vector{Int32},Vector{Int32}},Int32} = Dict()
     evaluations::ClosedValues = ClosedValues()
     checkedtypes::ClosedValues = ClosedValues()
-    delayed::Dict{Tuple{Int32,Int32},Value} = Dict()
+    delayed::ClosedValues = ClosedValues()
     applications::Vector{Union{Nothing,Value}} = fill(nothing,32768)
     appslots::Vector{Int} = Int[]
     apphashes::Vector{UInt8} = zeros(UInt8,length(applications))
@@ -340,6 +344,7 @@ Base.@kwdef mutable struct ExportEnv
     freshbindings::Vector{Union{Nothing,Binding}} = fill(nothing,8192)
     freshslots::Vector{Int} = Int[]
     equalvalues::ValueParents = ValueParents()
+    valuedomains::Union{Nothing,ValueParents} = nothing
     proofheads::BitSet = BitSet()
     proofargs::Vector{UInt64} = UInt64[0]
     predicates::Dict{Int32,Int} = Dict()
@@ -541,22 +546,34 @@ function eachrecord(f, io, newline::F=findnewline) where F
 end
 
 function readexport(f, io::IO, newline::F=findnewline) where F
-    e = ExportEnv()
+    size = if io isa IOStream
+        info = stat(io)
+        isfile(info) ? info.size - position(io) : 0
+    elseif io isa IOBuffer
+        bytesavailable(io)
+    else
+        0
+    end
+    large = size > 1 << 30
+    e = large ? ExportEnv(
+        applications=fill(nothing,131072),
+        equalvalues=ValueParents(131072),
+        valuedomains=ValueParents(65536),
+        openvalues=CaptureCache(32768),
+        openthunks=CaptureCache(32768),
+        opentypes=CaptureCache(32768),
+    ) : ExportEnv()
     eof(io) && reject("empty export")
     line = Ref(1)
     try
         meta = JSON.parse(readline(io))["meta"]
         meta["format"]["version"] == "3.1.0" || decline("unsupported export version")
-        if io isa IOStream
-            info = stat(io)
-            if isfile(info)
-                # Init averages about 56 bytes per expression. A bounded hint
-                # avoids repeatedly copying these parallel arrays as they grow.
-                hint = clamp((info.size-position(io)) ÷ 56, 0, 1 << 23)
-                for array in (e.nodes,e.facts)
-                    sizehint!(array,hint)
-                end
-            end
+        # Large file imports benefit from reserving the parallel expression
+        # arrays up front. Bound the reservation even for sparse input.
+        cap = large && io isa IOStream ? 1 << 27 : 1 << 23
+        hint = clamp(size ÷ 56,0,cap)
+        for array in (e.nodes,e.facts)
+            sizehint!(array,hint)
         end
         eachrecord(io,newline) do s
             line[] += 1

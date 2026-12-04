@@ -1160,3 +1160,50 @@ end
         @test verdict(join(tampered,"\n")) == 1
     end
 end
+
+@testset "early proof irrelevance checks proposition types" begin
+    e = K.ExportEnv()
+    e.fuel = e.betas = 10000
+    prop = K.VSort(K.ZERO)
+    p,q = K.VVar(0,prop),K.VVar(1,prop)
+    a,b,c = K.VVar(2,p),K.VVar(3,p),K.VVar(4,q)
+    @test K.knownproofhead(e,a)
+    @test !K.knownproofhead(e,p)
+    @test K.compareval(e,a,b,5)
+    @test !K.compareval(e,a,c,5)
+end
+
+@testset "proof applications can be compared without forcing" begin
+    e = K.ExportEnv(valuedomains=K.ValueParents())
+    e.fuel = e.betas = 10000
+    nolevels = Int32[]
+    scope = K.Scope(nothing,nolevels,nolevels)
+    constnode(name) = K.Node(K.ConstTerm,name,1)
+    for node in (K.Node(K.SortTerm,K.ZERO),constnode(2),constnode(3),
+                 K.Node(K.Pi,2,2),K.Node(K.Pi,3,3),
+                 constnode(4),constnode(5),constnode(6),constnode(7),constnode(8),
+                 K.Node(K.App,6,9),K.Node(K.App,7,9),K.Node(K.App,8,10))
+        K.addnode!(e,length(e.nodes),node)
+    end
+    for (name,ty) in zip(Int32(2):Int32(8),Int32[1,1,4,4,5,2,3])
+        e.declarations[name] = K.Declaration(nolevels,ty,Int32(0))
+    end
+    union!(e.proofheads,4:8)
+    a,b,c = (K.delay(e,Int32(i),scope) for i in 11:13)
+    @test K.compareval(e,a,b,0)
+    @test !K.compareval(e,a,c,0)
+    @test K.compareval(e,a,K.VConst(Int32(7),nolevels),0)
+    @test !K.compareval(e,a,K.VConst(Int32(8),nolevels),0)
+    @test all(v->isnothing(v.result),(a,b,c))
+end
+
+@testset "relevance retains dependent domains" begin
+    e = K.ExportEnv()
+    K.addnode!(e,0,K.Node(K.SortTerm,K.ZERO))
+    K.addnode!(e,1,K.Node(K.Bound,0))
+    K.addnode!(e,2,K.Node(K.Bound,1))
+    K.addnode!(e,3,K.Node(K.Lam,3,2))
+    K.addnode!(e,4,K.Node(K.Lam,1,4))
+    K.addnode!(e,5,K.Node(K.Lam,1,5))
+    @test K.irrelevantargs(e,6) == (UInt64(0b010),UInt8(3))
+end

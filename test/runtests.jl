@@ -1,7 +1,9 @@
-using Test, Lean, JSON
+using Test, Lean
 
 const K = Lean
 const HEADER = """{"meta":{"format":{"version":"3.1.0"}}}"""
+
+include("ndjson_fixtures.jl")
 include("api.jl")
 
 function verdict(text)
@@ -114,10 +116,10 @@ end
 @testset "shared declaration type with different universe parameters" begin
     rows = [HEADER]
     for (i,label) in enumerate(("u","A","B"))
-        push!(rows,JSON.json((;var"in"=i,str=(;pre=0,str=label))))
+        push!(rows,fixturejson((;var"in"=i,str=(;pre=0,str=label))))
     end
-    push!(rows,JSON.json((;il=1,param=1)),JSON.json((;ie=0,sort=1)))
-    ax(name,params) = JSON.json((;axiom=(;name,type=0,levelParams=params,isUnsafe=false)))
+    push!(rows,fixturejson((;il=1,param=1)),fixturejson((;ie=0,sort=1)))
+    ax(name,params) = fixturejson((;axiom=(;name,type=0,levelParams=params,isUnsafe=false)))
     push!(rows,ax(2,[1]))
     @test verdict(join([rows;ax(3,[1])],"\n")) == 0
     @test verdict(join([rows;ax(3,Int[])],"\n")) == 1
@@ -154,7 +156,7 @@ end
     bind(13,"lam",3,11)
     bind(14,"lam",3,13)
     add((;thm=(;name=4,type=12,value=14,levelParams=Int[],all=[4])))
-    exporttext() = join([HEADER;JSON.json.(records)],"\n")
+    exporttext() = join([HEADER;fixturejson.(records)],"\n")
     @test verdict(exporttext()) == 0
     records[8] = (;axiom=(;name=1,type=1,levelParams=Int[],isUnsafe=false))
     @test verdict(exporttext()) == 1
@@ -196,7 +198,7 @@ end
             body = lam+1
         end
         push!(rows,(;thm=(;name=3,type=1,value=body,levelParams=Int[],all=[3])))
-        join([HEADER;JSON.json.(rows)],"\n")
+        join([HEADER;fixturejson.(rows)],"\n")
     end
     @test verdict(nested(false)) == 0
     @test verdict(nested(true)) == 1
@@ -207,9 +209,9 @@ end
     function chain(leaf)
         rows = String[HEADER]
         for (i,s) in enumerate(("P","f","h","result"))
-            push!(rows, JSON.json((;var"in"=i,str=(;pre=0,str=s))))
+            push!(rows, fixturejson((;var"in"=i,str=(;pre=0,str=s))))
         end
-        add(row) = push!(rows,JSON.json(row))
+        add(row) = push!(rows,fixturejson(row))
         axiom(name,type) = add((;axiom=(;name,type,levelParams=Int[],isUnsafe=false)))
         constant(ie,name) = add((;ie,var"const"=(;name,us=Int[])))
         add((;ie=0,sort=0))
@@ -489,13 +491,13 @@ end
     end
     @test K.primitivepath(env,K.name(env,2)) == K.qualified(env,K.name(env,2))
     @test isnothing(K.primitivepath(env,K.name(env,4)))
-    @test K.qualified(env,K.name(env,6)) == JSON.json([""])
+    @test K.qualified(env,K.name(env,6)) == ("",)
     for (i,part) in enumerate(("a\"b",Int64(3000000000)))
-        row = part isa String ? """{"in":7,"str":{"pre":0,"str":$(JSON.json(part))}}""" :
+        row = part isa String ? """{"in":7,"str":{"pre":0,"str":$(fixturejson(part))}}""" :
                                 """{"in":8,"num":{"i":$part,"pre":0}}"""
         @test !K.fastrecord!(env,row)
-        K.record!(nothing,env,JSON.parse(row))
-        @test K.qualified(env,K.name(env,6+i)) == JSON.json([part])
+        K.record!(nothing,env,K.readjson(row))
+        @test K.qualified(env,K.name(env,6+i)) == (part,)
     end
 end
 
@@ -512,7 +514,7 @@ end
     for (id,us) in ((4,"[ ]"),(5,"[0, 0]"))
         text = row(id,us)
         @test !K.fastrecord!(env,text)
-        K.record!(nothing,env,JSON.parse(text))
+        K.record!(nothing,env,K.readjson(text))
     end
     @test env.nodes[5].b == 1
     @test env.nodes[6].b == env.nodes[1].b
@@ -1123,9 +1125,9 @@ end
     @test K.check(path) > 0
     rows = readlines(path)
     i = only(findall(line -> startswith(line,"{\"inductive\":") && occursin("\"numNested\":1",line),rows))
-    d = JSON.parse(rows[i])["inductive"]
+    d = K.readjson(rows[i])["inductive"]
     d["recs"][1]["numParams"] = 0
-    rows[i] = JSON.json(Dict("inductive"=>d))
+    rows[i] = fixturejson(Dict("inductive"=>d))
     @test verdict(join(rows,"\n")) == 1
 end
 
@@ -1134,9 +1136,9 @@ end
     @test K.check(path) > 0
     rows = readlines(path)
     i = only(findall(line -> startswith(line,"{\"inductive\":"),rows))
-    d = JSON.parse(rows[i])["inductive"]
+    d = K.readjson(rows[i])["inductive"]
     d["types"][1]["numIndices"] += 1
-    rows[i] = JSON.json(Dict("inductive"=>d))
+    rows[i] = fixturejson(Dict("inductive"=>d))
     @test verdict(join(rows,"\n")) == 1
 end
 
@@ -1151,14 +1153,14 @@ end
     @test env.proofargs[ctor] == 0x02
     rows = readlines(path)
     groups = findall(rows) do row
-        startswith(row,"{\"inductive\":") && length(JSON.parse(row)["inductive"]["types"]) == 2
+        startswith(row,"{\"inductive\":") && length(K.readjson(row)["inductive"]["types"]) == 2
     end
     @test length(groups) == 2
     for i in groups
         tampered = copy(rows)
-        d = JSON.parse(rows[i])["inductive"]
+        d = K.readjson(rows[i])["inductive"]
         d["recs"][1]["numMotives"] -= 1
-        tampered[i] = JSON.json(Dict("inductive"=>d))
+        tampered[i] = fixturejson(Dict("inductive"=>d))
         @test verdict(join(tampered,"\n")) == 1
     end
 end
@@ -1181,9 +1183,9 @@ end
     ]
     good = collect(codeunits(join(rows,"\n")))
     @test K.checkpartition(good,1,2) == K.checkpartition(good,2,2) == 4
-    theorem = JSON.parse(rows[end])["thm"]
+    theorem = K.readjson(rows[end])["thm"]
     theorem["value"] = 1
-    rows[end] = JSON.json(Dict("thm"=>theorem))
+    rows[end] = fixturejson(Dict("thm"=>theorem))
     bad = collect(codeunits(join(rows,"\n")))
     @test K.checkpartition(bad,1,2) == 4
     @test_throws K.Verdict K.checkpartition(bad,2,2)

@@ -1,17 +1,5 @@
 # Match the compact layout produced by leanexport. A layout mismatch always
 # goes back through the general JSON decoder, including reordered properties.
-mutable struct Cursor{S<:AbstractString}
-    text::S
-    i::Int
-end
-@inline function eat!(c, token)
-    c.i + sizeof(token) - 1 <= sizeof(c.text) || return false
-    @inbounds for j in 1:sizeof(token)
-        codeunit(c.text,c.i+j-1) == codeunit(token,j) || return false
-    end
-    c.i += sizeof(token)
-    true
-end
 @inline function index!(c)::Int32
     while c.i <= sizeof(c.text) && codeunit(c.text,c.i) in (0x20,0x09,0x0d,0x0a)
         c.i += 1

@@ -192,6 +192,11 @@ function eachrecord(f, io, newline::F=findnewline) where F
     nothing
 end
 
+function exportobject(value)
+    value isa Dict{String,Any} || reject("expected a JSON object")
+    return value
+end
+
 function readexport(f, io::IO, newline::F=findnewline) where F
     size = if io isa IOStream
         info = stat(io)
@@ -213,8 +218,10 @@ function readexport(f, io::IO, newline::F=findnewline) where F
     eof(io) && reject("empty export")
     line = Ref(1)
     try
-        meta = JSON.parse(readline(io))["meta"]
-        meta["format"]["version"] == "3.1.0" || decline("unsupported export version")
+        header = exportobject(readjson(readline(io)))
+        meta = exportobject(header["meta"])
+        format = exportobject(meta["format"])
+        format["version"] == "3.1.0" || decline("unsupported export version")
         # Large file imports benefit from reserving the parallel expression
         # arrays up front. Bound the reservation even for sparse input.
         cap = large && io isa IOStream ? 1 << 27 : 1 << 23
@@ -224,7 +231,7 @@ function readexport(f, io::IO, newline::F=findnewline) where F
         end
         eachrecord(io,newline) do s
             line[] += 1
-            fastrecord!(e, s) || record!(f, e, JSON.parse(s))
+            fastrecord!(e, s) || record!(f, e, exportobject(readjson(s)))
         end
     catch err
         err isa Verdict && throw(Verdict(err.code, "line $(line[]): $(err.message)"))

@@ -2,7 +2,7 @@ __precompile__(false)
 
 module Lean
 
-import JSON
+import TOML
 using SHA: sha256
 
 export check, Verdict
@@ -27,6 +27,7 @@ abstract type Value end
 
 include("levels.jl")
 include("environment.jl")
+include("json_reader.jl")
 include("ndjson.jl")
 include("fastrecords.jl")
 include("nbe.jl")

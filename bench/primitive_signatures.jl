@@ -1,12 +1,14 @@
 # Use an official, pinned leanexport binary to generate the input described
 # in README. Send the output to a temporary file before replacing the table.
-using Lean, JSON
+import Lean
+import TOML
 const K = Lean
 const NAT_OPS = ("div","mod","gcd","land","lor","xor","shiftLeft","shiftRight")
 const INT_OPS = ("add","sub","mul","neg")
-const OPS = Set(JSON.json([type,op]) for (type,operations) in (("Nat",NAT_OPS),("Int",INT_OPS)) for op in operations)
-groups = String[]
-operations = Dict{String,String}()
+const OPS = Set((type, op) for (type, operations) in (("Nat", NAT_OPS), ("Int", INT_OPS))
+                for op in operations)
+groups = Vector{K.NamePart}[]
+operations = Dict{K.NamePath,String}()
 open(only(ARGS)) do io
     K.readexport(io) do e,kind,data
         K.checkdecl!(e,kind,data)
@@ -16,9 +18,12 @@ open(only(ARGS)) do io
         for id in ids
             e.fingerprints[id] = h
         end
-        push!(groups,path)
+        push!(groups, collect(path))
         path in OPS && (operations[path] = h)
     end
 end
 length(operations) == length(OPS) || error("incomplete primitive export")
-println(JSON.json((;groups=sort!(groups),operations)))
+rows = [Dict("name" => collect(path), "digest" => operations[path])
+        for path in sort!(collect(keys(operations)))]
+TOML.print(stdout, Dict("groups" => sort!(groups; by=K.fingerprintkey),
+                        "operations" => rows); sorted=true)

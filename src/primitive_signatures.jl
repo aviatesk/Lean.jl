@@ -1,24 +1,28 @@
 # Closed numeral reduction is part of Lean's kernel. For the operations using
 # well-founded or fuel-based definitions, enable it only when the checked
 # implementation and its transitive dependencies match the upstream prelude.
-const signature_file = joinpath(@__DIR__,"primitive_signatures.json")
-Base.include_dependency(signature_file)
-const signatures = JSON.parsefile(signature_file)
+const signatures = TOML.parsefile(joinpath(@__DIR__, "primitive_signatures.toml"))
+const primitive_operations = Dict(Tuple(entry["name"]) => entry["digest"]
+                                 for entry in signatures["operations"])
+
+const NamePart = Union{String,Int}
+const NamePath = Tuple{Vararg{NamePart}}
+
 mutable struct PrimitiveNames
-    children::Dict{Union{String,Int},PrimitiveNames}
-    path::Union{String,Nothing}
+    children::Dict{NamePart,PrimitiveNames}
+    path::Union{Nothing,NamePath}
 end
-PrimitiveNames(path=nothing) = PrimitiveNames(Dict{Union{String,Int},PrimitiveNames}(),path)
+PrimitiveNames() = PrimitiveNames(Dict{NamePart,PrimitiveNames}(), nothing)
 
 # Export names already link to their parents. Walk from the final component
-# to the root and reuse the stored JSON path on an exact match.
+# to the root and reuse the stored path on an exact match.
 const primitive_names = let root = PrimitiveNames()
     for path in signatures["groups"]
         node = root
-        for part in Iterators.reverse(JSON.parse(path))
-            node = get!(PrimitiveNames,node.children,part)
+        for part in Iterators.reverse(path)
+            node = get!(PrimitiveNames, node.children, part)
         end
-        node.path = path
+        node.path = Tuple(path)
     end
     root
 end
@@ -35,14 +39,32 @@ end
 struct UnmatchedPrimitive <: Exception end
 
 function qualified(e,id)
-    parts = Union{String,Int}[]
+    parts = NamePart[]
     while id != 1
         id,part = e.components[id]
         push!(parts,part)
     end
-    JSON.json(reverse!(parts))
+    return Tuple(reverse!(parts))
 end
-digest(x) = bytes2hex(sha256(JSON.json(x)))
+
+# Tag values and delimit variable-length fields so fingerprints do not depend
+# on the textual representation of an export or the ordering of its objects.
+function writefingerprint(io, x::AbstractString)
+    print(io, 's', ncodeunits(x), ':', x)
+end
+writefingerprint(io, x::Integer) = print(io, 'i', x, ';')
+writefingerprint(io, x::Float64) = print(io, 'f', bitstring(x))
+writefingerprint(io, x::Bool) = print(io, x ? 't' : 'f', ';')
+writefingerprint(io, ::Nothing) = print(io, 'n')
+function writefingerprint(io, values::Union{Tuple,AbstractVector})
+    print(io, '[', length(values), ':')
+    for value in values
+        writefingerprint(io, value)
+    end
+end
+
+fingerprintkey(x) = sprint(writefingerprint, x)
+digest(x) = bytes2hex(sha256(fingerprintkey(x)))
 function groupnames(e,kind,d)
     kind == "inductive" || return [name(e,d["name"])]
     Int32[name(e,item["name"]) for group in ("types","ctors","recs") for item in d[group]]
@@ -99,7 +121,7 @@ function fingerprint(e,kind,data,group)
         elseif x isa AbstractVector
             vals = Any[normalized(k,v) for v in x]
             if !isempty(x) && first(x) isa AbstractDict
-                sort!(vals;by=JSON.json)
+                sort!(vals;by=fingerprintkey)
             end
             return vals
         elseif k in ("type","value","rhs") && x isa Integer
@@ -127,7 +149,7 @@ function matchprimitive!(e,kind,d)
     for m in members
         e.fingerprints[m] = signature
     end
-    if get(signatures["operations"],path,nothing) == signature
+    if get(primitive_operations,path,nothing) == signature
         parent,label = e.components[id]
         if parent == get(e.parts,(Int32(1),"Int"),0)
             e.intnative[id] = Symbol(label)

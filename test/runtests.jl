@@ -1137,3 +1137,20 @@ end
     rows[i] = JSON.json(Dict("inductive"=>d))
     @test verdict(join(rows,"\n")) == 1
 end
+
+@testset "mutual recursors with nested containers and indices" begin
+    path = joinpath(@__DIR__,"fixtures","mutual-tree.ndjson")
+    @test open(K.check,path) > 0
+    rows = readlines(path)
+    groups = findall(rows) do row
+        startswith(row,"{\"inductive\":") && length(JSON.parse(row)["inductive"]["types"]) == 2
+    end
+    @test length(groups) == 2
+    for i in groups
+        tampered = copy(rows)
+        d = JSON.parse(rows[i])["inductive"]
+        d["recs"][1]["numMotives"] -= 1
+        tampered[i] = JSON.json(Dict("inductive"=>d))
+        @test verdict(join(tampered,"\n")) == 1
+    end
+end

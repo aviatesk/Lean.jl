@@ -197,19 +197,9 @@ function inddecl(e,d)
     id, Declaration(ps,term(e,d["type"]),0), Scope(nothing,ps,us)
 end
 function inductive!(e,d)
-    if length(d["types"]) != 1
-        members = Int32[name(e,t["name"]) for t in d["types"]]
-        !isempty(members) && allunique(members) || reject("invalid mutual inductive names")
-        expected = Set(members)
-        for t in Iterators.flatten((d["types"],d["recs"]))
-            listed = names(e,t["all"])
-            length(listed) == length(members) && Set(listed) == expected ||
-                reject("inconsistent mutual inductive group")
-        end
-        decline("mutual inductive group")
-    end
+    length(d["types"]) == 1 || return inductivegroup!(e,d)
     t = only(d["types"])
-    t["numNested"] == 0 || return nested!(e,d)
+    t["numNested"] == 0 || return inductivegroup!(e,d)
     length(d["recs"]) == 1 || reject("expected a single recursor")
     id,decl,s = inddecl(e,t)
     names(e,t["all"]) == [id] || reject("incorrect inductive group")
@@ -401,8 +391,9 @@ function iotastep(e,v,majorView=whnf(e,v.arg))
     end
     rule = ctor isa VConst ? get(r.rules,ctor.name,nothing) : nothing
     if isnothing(rule)
-        r.nmotives == 1 && length(r.rules) == 1 || return nothing
-        # For a neutral structure its constructor fields are its projections.
+        length(r.rules) == 1 || return nothing
+        # A nested auxiliary recursor can also eliminate a neutral structure.
+        # Its constructor fields are the projections of the major premise.
         # Indexed K is restricted to the parameter-only constructor, and its
         # instantiated result must match the major premise's indices.
         ty = neutraltype(e,major)
@@ -414,9 +405,8 @@ function iotastep(e,v,majorView=whnf(e,v.arg))
         st.recursive && return nothing
         rule = get(r.rules,st.ctor,nothing)
         isnothing(rule) && return nothing
-        r.nmotives == 1 || return nothing
         if st.indexed
-            r.k || return nothing
+            r.nmotives == 1 && r.k || return nothing
             cd = e.declarations[st.ctor]
             t = evaluate(e,cd.ty,Scope(nothing,cd.params,family.levels))
             for x in @view params[1:st.nparams]

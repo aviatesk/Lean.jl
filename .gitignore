@@ -1,2 +1,17 @@
+# Local runtimes and benchmark workspaces
 /.julia-runtime/
+/.julia/
 /.bench/
+/out/
+/build/
+/result
+/result-*
+/PROMPT.md
+
+# Local exports, logs, and profiles
+/*.ndjson
+*.log
+*.perf
+*.prof
+*.profdata
+.DS_Store

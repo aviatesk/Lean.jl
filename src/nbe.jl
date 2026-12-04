@@ -1688,17 +1688,35 @@ function proofdomain(e,id,locals)
         return proof
     end
     arity = 0
+    firstarg = Int32(0)
     while n.tag == App
         arity += 1
+        firstarg = n.b
         n = e.nodes[n.a]
     end
     if n.tag == ConstTerm
+        if arity == 2 && n.a in e.typewrappers
+            return proofdomain(e,firstarg,locals)
+        end
         return get(e.predicates,n.a,-1) == arity
     end
     n.tag == Bound && n.a < length(locals) && locals[end-n.a] == arity
 end
 function recordtelescope!(e,id)
-    ty = e.declarations[id].ty
+    d = e.declarations[id]
+    # A checked two-argument identity such as autoParam leaves the type
+    # unchanged. Recognize its actual body before recording proof positions.
+    if d.body != 0
+        outer = e.nodes[d.body]
+        if outer.tag == Lam
+            inner = e.nodes[outer.b]
+            if inner.tag == Lam
+                result = e.nodes[inner.b]
+                result.tag == Bound && result.a == 1 && push!(e.typewrappers,id)
+            end
+        end
+    end
+    ty = d.ty
     arity = predicatearity(e,ty)
     arity >= 0 && (e.predicates[id] = arity)
     n = e.nodes[ty]

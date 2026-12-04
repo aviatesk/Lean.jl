@@ -1141,6 +1141,12 @@ end
 @testset "mutual recursors with nested containers and indices" begin
     path = joinpath(@__DIR__,"fixtures","mutual-tree.ndjson")
     @test open(K.check,path) > 0
+    env = open(path) do io
+        K.readexport(K.checkgroup!,io)
+    end
+    owner = env.parts[(Int32(1),"WithWrappedProof")]
+    ctor = env.parts[(owner,"mk")]
+    @test env.proofargs[ctor] == 0x02
     rows = readlines(path)
     groups = findall(rows) do row
         startswith(row,"{\"inductive\":") && length(JSON.parse(row)["inductive"]["types"]) == 2

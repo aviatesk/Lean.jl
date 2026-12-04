@@ -38,13 +38,13 @@ checked all 96,627 declaration groups. In a separate run the second Std check
 in the same process took 15.446 CPU seconds. Both exports remain above the
 1.2 performance target.
 
-On the 6,326,141,213-byte Mathlib export, the checker passes the parameterized
-nested inductives `Lean.PersistentHashMap.Node` and `Lean.PrefixTreeNode`, the
-theorem `max_aleph0_card_le_rank_fun_nat`, and the indexed inductive
-`CategoryTheory.Presieve.ofArrows`. The full run stops at line 7,837,751 on
-`AlgebraicGeometry.ΓSpec.adjunction._proof_3` with exit code 2 because
-definitional equality exhausts the conversion step budget. A full Mathlib
-CPU time and comparison with nano-lean are still pending.
+The checker also accepts the full Mathlib export of 6,326,141,213 bytes and
+739,167 declaration groups. A fresh Julia 1.13.4 process pinned to logical
+CPU 7 used 919.97 CPU seconds and took 921.22 seconds elapsed. The measurement
+includes startup, package loading, and any compilation performed in the
+process, with the package cache already populated. On the same logical CPU and
+input, nano-lean used 93.93 CPU seconds and took 94.00 seconds elapsed. These
+single-run measurements put Julia at 9.79 times the reference CPU time.
 
 ```sh
 elan run leanprover/lean4:v4.36.0 leanexport Std > Std.ndjson

@@ -343,6 +343,7 @@ Base.@kwdef mutable struct ExportEnv
     proofheads::BitSet = BitSet()
     proofargs::Vector{UInt64} = UInt64[0]
     predicates::Dict{Int32,Int} = Dict()
+    typewrappers::BitSet = BitSet()
 end
 
 function nat(x)::Int32

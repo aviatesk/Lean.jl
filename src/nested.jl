@@ -6,27 +6,30 @@ struct NestedMinor
     recursive::Vector{Tuple{Int,VVar}}
 end
 
-# Generate one motive and its minor premises for every distinct closed
+# Generate one motive and its minor premises for every distinct
 # container specialization reached from the outer constructors. The container
 # telescope comes from an already checked inductive in the environment.
 function nested!(e,d)
     t = only(d["types"])
-    t["numParams"] == t["numIndices"] == 0 || decline("parameterized nested inductive")
+    np = nat(t["numParams"])
+    t["numIndices"] == 0 || decline("indexed nested inductive")
     id,decl,s = inddecl(e,t)
     names(e,t["all"]) == [id] || reject("incorrect nested group")
     sortof(e,decl.ty,s)
-    result = whnf(e,evaluate(e,decl.ty,s))
+    fresh = Ref(0)
+    outer,terminal = telescope(e,evaluate(e,decl.ty,s),np,fresh)
+    result = whnf(e,terminal)
     result isa VSort || reject("expected a sort for nested inductive")
     one = universe!(e.universes,LSucc,ZERO)
     ueq(e.universes,universe!(e.universes,LMax,one,result.level),result.level) ||
         decline("nested inductive in Prop")
-    family = VConst(id,s.sub.levels)
+    family = applied(e,VConst(id,s.sub.levels),outer)
     e.declarations[id] = decl
     ctors = names(e,t["ctors"])
     declarations = Dict{Int32,Declaration}()
     for (i,c) in enumerate(d["ctors"])
         cid,cd,cs = inddecl(e,c)
-        cd.params == decl.params && name(e,c["induct"]) == id && c["numParams"] == 0 &&
+        cd.params == decl.params && name(e,c["induct"]) == id && c["numParams"] == np &&
             c["cidx"] == i-1 && i <= length(ctors) && ctors[i] == cid &&
             !haskey(declarations,cid) || reject("incorrect nested constructor metadata")
         sortof(e,cd.ty,cs)
@@ -36,7 +39,6 @@ function nested!(e,d)
     families = Value[family]
     ctorlists = [ctors]
     minors = Vector{NestedMinor}[]
-    fresh = Ref(0)
     index = 1
     while index <= length(families)
         head,params = spine(families[index])
@@ -44,8 +46,12 @@ function nested!(e,d)
         for (cidx,cid) in enumerate(ctorlists[index])
             cd = index == 1 ? declarations[cid] : e.declarations[cid]
             cur = evaluate(e,cd.ty,Scope(nothing,cd.params,head.levels))
-            for p in params
-                cur = enter(e,cur,p)
+            if index == 1
+                cur = openparams(e,cur,outer)
+            else
+                for p in params
+                    cur = enter(e,cur,p)
+                end
             end
             ctor = applied(e,VConst(cid,head.levels),params)
             fields = VVar[]
@@ -65,9 +71,9 @@ function nested!(e,d)
                         hd,as = spine(ty)
                         hd isa VConst && haskey(e.families,hd.name) ||
                             decline("nested occurrence outside an inductive parameter")
-                        np,ni,children = e.families[hd.name]
-                        ni == 0 && length(as) == np || decline("indexed nested container")
-                        all(closedcontainer,as) || decline("open nested container parameter")
+                        containerparams,ni,children = e.families[hd.name]
+                        ni == 0 && length(as) == containerparams || decline("indexed nested container")
+                        all(a->containerparameter(e,a,outer,family),as) || decline("open nested container parameter")
                         push!(families,ty)
                         push!(ctorlists,children)
                         target = length(families)
@@ -103,11 +109,11 @@ function nested!(e,d)
         r = recs[rid]
         _,rd,rs = inddecl(e,r)
         length(rd.params) == length(decl.params)+1 && rd.params[2:end] == decl.params &&
-            names(e,r["all"]) == [id] && r["numParams"] == 0 && r["numIndices"] == 0 &&
+            names(e,r["all"]) == [id] && r["numParams"] == np && r["numIndices"] == 0 &&
             r["numMotives"] == nm && r["numMinors"] == total && r["k"] === false ||
             reject("incorrect nested recursor metadata")
         sortof(e,rd.ty,rs)
-        cursor = evaluate(e,rd.ty,rs)
+        cursor = openparams(e,evaluate(e,rd.ty,rs),outer)
         motives,cursor = telescope(e,cursor,nm,fresh)
         for (m,ty) in zip(motives,families)
             x = fresh!(fresh,ty)
@@ -132,10 +138,11 @@ function nested!(e,d)
         r = recs[rid]
         rd = e.declarations[rid]
         rs = Scope(nothing,rd.params,Int32[universe!(e.universes,LParam,p) for p in rd.params])
-        prefix,_ = telescope(e,evaluate(e,rd.ty,rs),nm+total,fresh)
+        rest,_ = telescope(e,openparams(e,evaluate(e,rd.ty,rs),outer),nm+total,fresh)
+        prefix = VVar[outer;rest]
         recvals = [applied(e,VConst(n,rs.sub.levels),prefix) for n in recnames]
         rules = Dict{Int32,ComputationRule}()
-        offset = nm + sum(length,@view(minors[1:i-1]);init=0)
+        offset = np + nm + sum(length,@view(minors[1:i-1]);init=0)
         for rule in r["rules"]
             cid = name(e,rule["ctor"])
             j = findfirst(==(cid),ctorlists[i])
@@ -157,12 +164,26 @@ function nested!(e,d)
             rules[cid] = ComputationRule(length(spec.fields),rhs,spec.ctorparams,offset+j,direct)
         end
         length(rules) == length(ctorlists[i]) || reject("missing nested computation rule")
-        e.recursors[rid] = RecInfo(0,nm,0,total,false,rules)
+        e.recursors[rid] = RecInfo(np,nm,0,total,false,rules)
     end
-    e.families[id] = (0,0,ctors)
+    e.families[id] = (np,0,ctors)
 end
 
-function closedcontainer(v)
+# Container specializations may depend on family parameters and lambda-bound
+# variables. Constructor fields cannot escape into an auxiliary motive.
+function containerparameter(e,v,allowed,family)
     v = force(v)
-    v isa Union{VSort,VConst} || (v isa VApp && closedcontainer(v.fn) && closedcontainer(v.arg))
+    head = headval(v)
+    id = headval(family).name
+    head isa VConst && head.name == id && return rigid(e,v,family)
+    v isa VVar && return any(x->v === x,allowed)
+    if v isa VBinder && !v.pi
+        mentions(e,v.dom,id) && return false
+        containerparameter(e,v.dom,allowed,family) || return false
+        x = VVar(length(allowed),v.dom)
+        return containerparameter(e,enter(e,v,x),VVar[allowed;x],family)
+    elseif v isa VApp
+        return containerparameter(e,v.fn,allowed,family) && containerparameter(e,v.arg,allowed,family)
+    end
+    v isa Union{VSort,VConst}
 end

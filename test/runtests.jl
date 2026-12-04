@@ -1112,3 +1112,14 @@ end
     @test_throws K.Verdict K.checkdecl!(e,"thm",Dict("isUnsafe"=>true))
     @test e.openvalues === previous
 end
+
+@testset "parameterized nested recursors" begin
+    path = joinpath(@__DIR__,"fixtures","param-tree.ndjson")
+    @test open(K.check,path) > 0
+    rows = readlines(path)
+    i = only(findall(line -> startswith(line,"{\"inductive\":") && occursin("\"numNested\":1",line),rows))
+    d = JSON.parse(rows[i])["inductive"]
+    d["recs"][1]["numParams"] = 0
+    rows[i] = JSON.json(Dict("inductive"=>d))
+    @test verdict(join(rows,"\n")) == 1
+end

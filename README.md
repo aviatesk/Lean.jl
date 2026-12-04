@@ -36,7 +36,15 @@ revision is `a9f57bb98ef52713ff24a248c50189de0faa8502`.
 The Std export contains 557,816,663 bytes and 9,467,771 expressions. Julia
 checked all 96,627 declaration groups. In a separate run the second Std check
 in the same process took 15.446 CPU seconds. Both exports remain above the
-1.2 performance target. Mathlib has yet to be checked.
+1.2 performance target.
+
+On the 6,326,141,213-byte Mathlib export, the checker passes the parameterized
+nested inductives `Lean.PersistentHashMap.Node` and `Lean.PrefixTreeNode`, the
+theorem `max_aleph0_card_le_rank_fun_nat`, and the indexed inductive
+`CategoryTheory.Presieve.ofArrows`. The full run stops at line 7,837,751 on
+`AlgebraicGeometry.ΓSpec.adjunction._proof_3` with exit code 2 because
+definitional equality exhausts the conversion step budget. A full Mathlib
+CPU time and comparison with nano-lean are still pending.
 
 ```sh
 elan run leanprover/lean4:v4.36.0 leanexport Std > Std.ndjson

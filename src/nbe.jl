@@ -1836,7 +1836,7 @@ function recordtelescope!(e,id)
     e.proofargs[id] = mask
 end
 
-function checkdecl!(e,kind,data)
+function checkdecl!(e,kind,data,checkbody=true)
     # Omega and other reflection proofs can contain tens of thousands of
     # checked nodes. Give large declaration blocks a proportional budget.
     newnodes = length(e.nodes)-e.previousnodes
@@ -1851,7 +1851,7 @@ function checkdecl!(e,kind,data)
         e.openvalues = CaptureCache(max(length(previous.keys),32768))
     end
     try
-        verifydecl!(e,kind,data,firstbudget)
+        verifydecl!(e,kind,data,firstbudget,checkbody)
     catch err
         # A reducible applied constant can be compared by congruence or by
         # unfolding. Retry the ordinary declaration from fresh conversion caches
@@ -1895,7 +1895,7 @@ function checkdecl!(e,kind,data)
                     empty!(e.checkedtypes)
                 end
                 try
-                    return verifydecl!(e,kind,data,steps)
+                    return verifydecl!(e,kind,data,steps,checkbody)
                 catch retryerr
                     retryerr isa Verdict && retryerr.code == 2 &&
                         retryerr.message in ("conversion step limit","conversion depth limit","beta reduction limit") &&
@@ -1951,7 +1951,7 @@ function trimcache!(e)
         length(cache.slots) > length(cache.keys) ÷ 2 && clearcaptures!(cache)
     end
 end
-function verifydecl!(e,kind,data,budget)
+function verifydecl!(e,kind,data,budget,checkbody=true)
     e.probeepoch += 1
     # Closed terms are keyed by expression and universe substitution. Ordinary
     # declarations extend the environment without changing existing meanings.
@@ -1996,7 +1996,9 @@ function verifydecl!(e,kind,data,budget)
         if kind == "thm"
             ueq(e.universes,lev,ZERO) || reject("theorem type is not a proposition")
         end
-        checkterm(e,value,s,evaluate(e,ty,s))
+        if checkbody || kind == "def"
+            checkterm(e,value,s,evaluate(e,ty,s))
+        end
         kind == "def" && (body = value)
     end
     hint = get(data,"hints","opaque")

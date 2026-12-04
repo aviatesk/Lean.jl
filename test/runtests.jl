@@ -1161,6 +1161,39 @@ end
     end
 end
 
+@testset "parallel workers verify every theorem body" begin
+    rows = [
+        HEADER,
+        """{"in":1,"str":{"pre":0,"str":"P"}}""",
+        """{"in":2,"str":{"pre":0,"str":"p"}}""",
+        """{"in":3,"str":{"pre":0,"str":"a"}}""",
+        """{"in":4,"str":{"pre":0,"str":"b"}}""",
+        """{"ie":0,"sort":0}""",
+        """{"axiom":{"name":1,"type":0,"levelParams":[]}}""",
+        """{"ie":1,"const":{"name":1,"us":[]}}""",
+        """{"axiom":{"name":2,"type":1,"levelParams":[]}}""",
+        """{"ie":2,"const":{"name":2,"us":[]}}""",
+        """{"thm":{"name":3,"type":1,"value":2,"levelParams":[]}}""",
+        """{"ie":3,"const":{"name":3,"us":[]}}""",
+        """{"thm":{"name":4,"type":1,"value":3,"levelParams":[]}}""",
+    ]
+    good = collect(codeunits(join(rows,"\n")))
+    @test K.checkpartition(good,1,2) == K.checkpartition(good,2,2) == 4
+    theorem = JSON.parse(rows[end])["thm"]
+    theorem["value"] = 1
+    rows[end] = JSON.json(Dict("thm"=>theorem))
+    bad = collect(codeunits(join(rows,"\n")))
+    @test K.checkpartition(bad,1,2) == 4
+    @test_throws K.Verdict K.checkpartition(bad,2,2)
+    if Threads.nthreads() >= 2
+        mktemp() do path,io
+            write(io,bad)
+            flush(io)
+            @test_throws K.Verdict K.checkparallel(path,2)
+        end
+    end
+end
+
 @testset "early proof irrelevance checks proposition types" begin
     e = K.ExportEnv()
     e.fuel = e.betas = 10000

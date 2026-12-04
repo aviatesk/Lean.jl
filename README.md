@@ -29,5 +29,15 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 julia --project=. bench/profile.jl declarations Std.ndjson
 ```
 
+Parallel verification is available for development. Each worker checks
+declaration types and transparent definitions, and the workers divide the
+theorem and opaque bodies among themselves.
+
+```sh
+julia --threads=4 --project=. bin/check.jl --jobs 4 Mathlib.ndjson
+```
+
+Use the regular single-threaded command for performance measurements.
+
 The [Lean Kernel Arena](https://arena.lean-lang.org/) provides reference
 workloads for checker development.

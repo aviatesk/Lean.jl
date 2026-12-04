@@ -23,8 +23,8 @@ include("numerals.jl")
 include("listops.jl")
 include("primitive_signatures.jl")
 
-function checkgroup!(env,kind,data)
-    checkdecl!(env, kind, data)
+function checkgroup!(env,kind,data,checkbody=true)
+    checkdecl!(env,kind,data,checkbody)
     if kind == "inductive"
         for id in groupnames(env,kind,data)
             recordtelescope!(env,id)
@@ -44,10 +44,19 @@ function check(io::IO)
     checked[]
 end
 
+include("parallel.jl")
+
 function main(args)
-    length(args) <= 1 || error("usage: check.jl [export.ndjson]")
     try
-        isempty(args) ? check(stdin) : open(check, only(args))
+        if length(args) == 3 && first(args) == "--jobs"
+            jobs = tryparse(Int,args[2])
+            isnothing(jobs) && error("--jobs requires an integer")
+            checkparallel(args[3],jobs)
+        elseif length(args) <= 1
+            isempty(args) ? check(stdin) : open(check,only(args))
+        else
+            error("usage: check.jl [export.ndjson] | check.jl --jobs N export.ndjson")
+        end
         return 0
     catch err
         if !(err isa Verdict)

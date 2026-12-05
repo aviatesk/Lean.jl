@@ -2,18 +2,18 @@
 # Only opaque bodies can be deferred. Later declarations see their checked
 # types as assumptions until the worker assigned their bodies verifies them.
 function checkpartition(data,worker,jobs)
-    checked = 0
-    assigned = 0
+    checked = Ref(0)
+    assigned = Ref(0)
     readexport(IOBuffer(data; read=true,write=false)) do env,kind,decl
         if kind in ("thm","opaque")
-            checkgroup!(env,kind,decl,mod(assigned,jobs)+1 == worker)
-            assigned += 1
+            checkgroup!(env,kind,decl,mod(assigned[],jobs)+1 == worker)
+            assigned[] += 1
         else
             checkgroup!(env,kind,decl)
         end
-        checked += 1
+        checked[] += 1
     end
-    checked
+    checked[]
 end
 
 function checkparallel(path,jobs)

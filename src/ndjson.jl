@@ -13,10 +13,10 @@ function ref(table, ids, x)::Int32
     i <= length(table) || reject("out-of-range reference $key")
     i
 end
-name(e, x) = e.names[ref(e.names,e.nameids,x)]
-level(e, x) = e.levels[ref(e.levels,e.levelids,x)]
-term(e, x) = ref(e.nodes,e.termids,x)
-names(e, xs) = Int32[name(e, x) for x in xs]
+name(e::ExportEnv, x) = e.names[ref(e.names,e.nameids,x)]
+level(e::ExportEnv, x) = e.levels[ref(e.levels,e.levelids,x)]
+term(e::ExportEnv, x) = ref(e.nodes,e.termids,x)
+names(e::ExportEnv, xs) = Int32[name(e, x) for x in xs]
 
 function appendid!(items, ids, raw, value)
     key = nat(raw)
@@ -33,24 +33,33 @@ end
 # whether that untracked bit could be present.
 underbinder(body::ExprFacts) = (body.mask >> 1) | (UInt64(body.support > 64) << 63)
 
-function addnode!(e,id,n)
+@inline function applicationnode(e::ExportEnv,fn,arg)
+    operand = e.nodes[arg]
+    # Bound operands carry a one-based index directly into the context.
+    bound = operand.tag == Bound ? operand.a+Int32(1) : Int32(0)
+    Node(App,fn,arg,bound)
+end
+
+@inline function applicationfacts!(e::ExportEnv,fn,arg)
+    f,a = use!(e,fn), use!(e,arg)
+    appdepth = min(255,1 + max(f.appdepth,a.appdepth))
+    support = max(f.support,a.support)
+    mask = f.mask | a.mask
+    dependent = f.leveldependent | a.leveldependent
+    push!(e.facts,ExprFacts(mask,support,0,appdepth,dependent))
+end
+
+function addnode!(e::ExportEnv,id,n)
     if n.tag == App
-        # A bound operand also carries its one-based context index in c.
-        operand = e.nodes[n.b]
-        n = Node(App,n.a,n.b,operand.tag == Bound ? operand.a+Int32(1) : Int32(0))
+        appendid!(e.nodes,e.termids,id,applicationnode(e,n.a,n.b))
+        applicationfacts!(e,n.a,n.b)
+        return
     end
     appendid!(e.nodes,e.termids,id,n)
-    appdepth = 0
     depth = Int32(0)
     bits = UInt64(0)
     dependent = false
-    if n.tag == App
-        fn, arg = use!(e,n.a), use!(e,n.b)
-        appdepth = min(255,1 + max(fn.appdepth,arg.appdepth))
-        depth = max(fn.support,arg.support)
-        bits = fn.mask | arg.mask
-        dependent = fn.leveldependent | arg.leveldependent
-    elseif n.tag in (Lam,Pi)
+    if n.tag in (Lam,Pi)
         domain, body = use!(e,n.a), use!(e,n.b)
         depth = max(domain.support,body.support-Int32(1))
         bits = domain.mask | underbinder(body)
@@ -71,16 +80,16 @@ function addnode!(e,id,n)
     elseif n.tag == SortTerm
         dependent = e.universes.hasparams[n.a]
     end
-    push!(e.facts,ExprFacts(bits,depth,0,appdepth,dependent))
+    push!(e.facts,ExprFacts(bits,depth,0,0,dependent))
 end
-function use!(e,i)
+function use!(e::ExportEnv,i)
     f = e.facts[i]
     if f.uses < 2
         e.facts[i] = ExprFacts(f.mask,f.support,f.uses+0x01,f.appdepth,f.leveldependent)
     end
     f
 end
-function decodeexpr(e, r)
+function decodeexpr(e::ExportEnv, r)
     if haskey(r, "app")
         d = r["app"]
         Node(App, term(e, d["fn"]), term(e, d["arg"]))
@@ -118,7 +127,7 @@ function decodeexpr(e, r)
         decline("unknown expression")
     end
 end
-function addname!(e,raw,parent,part)
+function addname!(e::ExportEnv,raw,parent,part)
     key = (name(e,parent),part)
     id = get!(e.parts,key,Int32(length(e.names)+1))
     appendid!(e.names,e.nameids,raw,id)
@@ -161,8 +170,9 @@ end
         found == C_NULL ? 0 : start + Int(found-ptr)
     end
 end
+skipcompact(_,_) = 0
 # A record can cross any number of blocks, including inside a UTF-8 codepoint.
-function eachrecord(f, io, newline::F=findnewline) where F
+function eachrecord(f, io, newline::F=findnewline, compact::G=skipcompact) where {F,G}
     carry = IOBuffer()
     while !eof(io)
         chunk = if io isa IOStream
@@ -175,6 +185,13 @@ function eachrecord(f, io, newline::F=findnewline) where F
         end
         start = 1
         while start <= sizeof(chunk)
+            if position(carry) == 0
+                after = compact(chunk,start)
+                if after != 0
+                    start = after
+                    continue
+                end
+            end
             stop = newline(chunk,start)
             if stop == 0
                 write(carry, @view codeunits(chunk)[start:end])
@@ -209,8 +226,7 @@ function readexport(f, io::IO, newline::F=findnewline) where F
     large = size > 1 << 30
     e = large ? ExportEnv(
         applications=fill(nothing,131072),
-        equalvalues=ValueParents(131072),
-        valuedomains=ValueParents(65536),
+        valuedomains=ValueTypes(65536),
         openvalues=CaptureCache(32768),
         openthunks=CaptureCache(32768),
         opentypes=CaptureCache(32768),
@@ -229,7 +245,8 @@ function readexport(f, io::IO, newline::F=findnewline) where F
         for array in (e.nodes,e.facts)
             sizehint!(array,hint)
         end
-        eachrecord(io,newline) do s
+        compact = (chunk,start) -> fastapprecord!(e,line,chunk,start)
+        eachrecord(io,newline,compact) do s
             line[] += 1
             fastrecord!(e, s) || record!(f, e, exportobject(readjson(s)))
         end

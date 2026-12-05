@@ -4,8 +4,8 @@ Lean.jl is a Lean kernel checker written in Julia. It checks declarations from
 `leanexport` NDJSON using normalization by evaluation with lazy arguments.
 
 It has checked the complete Lean 4.36.0 Init, Std, and Mathlib exports. In one
-single-core run, it checked Mathlib's 739,167 declaration groups in 9 minutes
-and 2 seconds, including Julia startup and JIT compilation. [Benchmark revision](https://github.com/tani/Lean.jl/commit/99aa8e5).
+single-core run, it checked Mathlib's 721,845 declaration groups in 3 minutes
+and 56 seconds, including Julia startup and JIT compilation.
 
 ## Quick start
 
@@ -38,11 +38,12 @@ or resource limit, and an internal error, respectively.
 
 ## Single-thread benchmarks
 
-At the benchmark revision, both checkers verified the same Lean 4.36.0 NDJSON files on one ARM64 core.
-Times are medians of three fresh processes and include startup, NDJSON parsing,
-and kernel verification. Lean.jl used a populated package cache, and its times
-include JIT compilation.
-The official kernel ran via [`leanchecker --from-export`](https://github.com/leanprover/lean4/blob/v4.36.0/src/LeanChecker.lean).
+Both checkers verified the same Lean 4.36.0 NDJSON exports. Init and Std
+times are medians of three fresh processes pinned to the same 3.9 GHz ARM64
+core, recorded before the Mathlib instruction tuning. Times include startup,
+parsing, and verification. Lean.jl used Julia
+1.13.4 and includes first-run JIT compilation. The official kernel ran via
+[`leanchecker --from-export`](https://github.com/leanprover/lean4/blob/v4.36.0/src/LeanChecker.lean).
 
 ```mermaid
 ---
@@ -54,14 +55,34 @@ config:
 ---
 xychart-beta horizontal
     x-axis ["Init / Lean kernel", "Init / Lean.jl", "Std / Lean kernel", "Std / Lean.jl"]
-    y-axis "Elapsed time (s)" 0 --> 70
-    bar [39.95, 8.05, 61.94, 15.04]
+    y-axis "Elapsed time (s)" 0 --> 75
+    bar [45.27, 24.50, 68.76, 29.85]
 ```
 
 | Export | Lean kernel CPU time | Lean.jl CPU time |
 | --- | ---: | ---: |
-| Init | 39.87 s | 8.03 s |
-| Std | 61.89 s | 15.04 s |
+| Init | 45.26 s | 24.43 s |
+| Std | 68.71 s | 29.82 s |
+
+Mathlib used one fresh process per checker, pinned to separate ARM64 cores of
+the same model and maximum frequency.
+
+| Checker | Mathlib elapsed time | Mathlib CPU time |
+| --- | ---: | ---: |
+| Official Lean kernel | 27:23.78 | 1641.53 s |
+| Lean.jl | 3:55.54 | 235.42 s |
+
+Earlier measurements with a populated Julia package cache are available in
+[the previous benchmark revision](https://github.com/tani/Lean.jl/blob/99aa8e5/README.md#single-thread-benchmarks).
+
+The instruction comparison used one fresh process per checker on the same
+ARM64 core, with Julia 1.13.4 and nano-lean 0.4.4.
+
+| Export | Lean.jl instructions (billions) | nano-lean instructions (billions) |
+| --- | ---: | ---: |
+| Init | 192.3 | 25.5 |
+| Std | 241.7 | 39.1 |
+| Mathlib | 2011.8 | 414.2 |
 
 ## Development
 
@@ -83,5 +104,15 @@ julia --threads=4 --project=. bin/check.jl --jobs 4 Mathlib.ndjson
 
 Use the regular single-threaded command for performance measurements.
 
-The [Lean Kernel Arena](https://arena.lean-lang.org/) provides reference
-workloads for checker development.
+On Linux, compare retired user-space instructions for the same export on one
+core. Each run includes process startup, JIT compilation, and verification.
+The instruction comparison defaults to a target ratio of 1.0 against nano-lean.
+
+```sh
+python3 bench/compare.py Mathlib.ndjson --metric instructions --cpu 0 --nano /path/to/nl-fast
+```
+
+On systems with multiple PMUs, use `--event` to select the instructions event
+for the pinned core. Arena ranks correctness first and expresses Mathlib
+instruction counts as virtual time at 6 billion instructions per second.
+[Lean Kernel Arena scoring](https://arena.lean-lang.org/#details)

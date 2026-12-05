@@ -26,7 +26,7 @@ const primitive_names = let root = PrimitiveNames()
     end
     root
 end
-function primitivepath(e,id)
+function primitivepath(e::ExportEnv,id)
     node = primitive_names
     while id != 1
         id,part = e.components[id]
@@ -38,7 +38,7 @@ function primitivepath(e,id)
 end
 struct UnmatchedPrimitive <: Exception end
 
-function qualified(e,id)
+function qualified(e::ExportEnv,id)
     parts = NamePart[]
     while id != 1
         id,part = e.components[id]
@@ -65,12 +65,12 @@ end
 
 fingerprintkey(x) = sprint(writefingerprint, x)
 digest(x) = bytes2hex(sha256(fingerprintkey(x)))
-function groupnames(e,kind,d)
+function groupnames(e::ExportEnv,kind,d)
     kind == "inductive" || return [name(e,d["name"])]
     Int32[name(e,item["name"]) for group in ("types","ctors","recs") for item in d[group]]
 end
 
-function fingerprint(e,kind,data,group)
+function fingerprint(e::ExportEnv,kind,data,group)
     localnames = Set(group)
     terms = Dict{Int32,String}()
     levels = Dict{Int32,String}()
@@ -134,7 +134,7 @@ function fingerprint(e,kind,data,group)
     digest((kind,normalized("",data)))
 end
 
-function matchprimitive!(e,kind,d)
+function matchprimitive!(e::ExportEnv,kind,d)
     owner = kind == "inductive" ? first(d["types"]) : d
     id = name(e,owner["name"])
     path = primitivepath(e,id)

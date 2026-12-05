@@ -10,7 +10,7 @@ end
 # Generate one motive and its minor premises for every distinct
 # container specialization reached from the outer constructors. The container
 # telescope comes from an already checked inductive in the environment.
-function inductivegroup!(e,d)
+function inductivegroup!(e::ExportEnv,d)
     types = d["types"]
     ids = Int32[name(e,t["name"]) for t in types]
     !isempty(ids) && allunique(ids) || reject("invalid mutual inductive names")
@@ -191,7 +191,8 @@ function inductivegroup!(e,d)
         for rule in r["rules"]
             cid = name(e,rule["ctor"])
             j = findfirst(==(cid),ctorlists[i])
-            !isnothing(j) && !haskey(rules,cid) || reject("invalid nested rule constructor")
+            isnothing(j) && reject("invalid nested rule constructor")
+            !haskey(rules,cid) || reject("invalid nested rule constructor")
             spec = minors[i][j]
             length(spec.fields) == rule["nfields"] || reject("incorrect nested rule field count")
             rhs = term(e,rule["rhs"])
@@ -214,7 +215,7 @@ function inductivegroup!(e,d)
     for (i,fid) in enumerate(ids)
         ctors = ctorlists[i]
         ni = length(indices[i])
-        e.families[fid] = (np,ni,ctors)
+        e.families[fid] = (Int(np),ni,ctors)
         if nonzero
             for (cid,spec) in zip(ctors,minors[i])
                 e.datactors[cid] = (Int(np),Int(np)+length(spec.fields))
@@ -226,7 +227,7 @@ function inductivegroup!(e,d)
     end
 end
 
-function mutualindices(e,result,family,vars,ids)
+function mutualindices(e::ExportEnv,result,family,vars,ids)
     head,params = spine(family)
     args = familyindices(e,result,head,params,length(vars))
     any(arg->any(id->mentions(e,arg,id),ids),args) &&
@@ -236,7 +237,7 @@ end
 
 # Container specializations may depend on family parameters and lambda-bound
 # variables. Constructor fields cannot escape into an auxiliary motive.
-function containerparameter(e,v,allowed,families,ids)
+function containerparameter(e::ExportEnv,v,allowed,families,ids)
     v = force(v)
     head = headval(v)
     if head isa VConst

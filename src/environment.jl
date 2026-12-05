@@ -177,17 +177,16 @@ end
 # Only lookup traverses raw links, after checking the requested depth.
 outerbinding(ctx::Binding) = ctx.depth == 1 ? nothing : ctx.link
 
-# Internal expression and substitution IDs are positive. A zero key marks
-# an empty slot. Colliding pairs stay in the overflow table until reset.
+# A collision replaces the older closed value. The expression and
+# substitution must both match before the cached entry can be used.
 struct ClosedValues
     keys::Vector{UInt64}
     values::Vector{Union{Nothing,Value}}
     slots::Vector{Int}
-    overflow::Dict{UInt64,ValueEntry}
 end
-function ClosedValues(n=8192)
+function ClosedValues(n=32768)
     ispow2(n) || throw(ArgumentError("closed cache size must be a power of two"))
-    ClosedValues(zeros(UInt64,n),fill(nothing,n),Int[],Dict{UInt64,ValueEntry}())
+    ClosedValues(zeros(UInt64,n),fill(nothing,n),Int[])
 end
 @inline function closedslot(c,k)
     id,sub = k
@@ -197,34 +196,24 @@ end
 end
 @inline function Base.get(c::ClosedValues,k,default)
     key,i = closedslot(c,k)
-    prior = @inbounds c.keys[i]
-    prior == key && return @inbounds c.values[i]
-    iszero(prior) && return default
-    hit = get(c.overflow,key,nothing)
-    isnothing(hit) ? default : hit.value
+    (@inbounds c.keys[i]) == key ? (@inbounds c.values[i]) : default
 end
 @inline function Base.setindex!(c::ClosedValues,v::Value,k)
     Base.@nospecialize v
     key,i = closedslot(c,k)
-    prior = @inbounds c.keys[i]
-    if iszero(prior) || prior == key
-        iszero(prior) && push!(c.slots,i)
-        @inbounds c.keys[i] = key
-        @inbounds c.values[i] = v
-    else
-        c.overflow[key] = ValueEntry(v)
-    end
+    iszero(@inbounds(c.keys[i])) && push!(c.slots,i)
+    @inbounds c.keys[i] = key
+    @inbounds c.values[i] = v
     c
 end
-Base.length(c::ClosedValues) = length(c.slots)+length(c.overflow)
-Base.isempty(c::ClosedValues) = isempty(c.slots) && isempty(c.overflow)
+Base.length(c::ClosedValues) = length(c.slots)
+Base.isempty(c::ClosedValues) = isempty(c.slots)
 function Base.empty!(c::ClosedValues)
     for i in c.slots
         @inbounds c.keys[i] = 0
         @inbounds c.values[i] = nothing
     end
     empty!(c.slots)
-    empty!(c.overflow)
     c
 end
 
@@ -244,33 +233,33 @@ function clearcaptures!(cache)
     empty!(cache.slots)
 end
 
-# A collision forgets a proven equality. Only the identical semantic value
-# can follow a stored parent during conversion.
-struct ValueParents
+# Inferred types are cached against the identical semantic value. A
+# collision evicts the previous entry.
+struct ValueTypes
     keys::Vector{Union{Nothing,Value}}
-    parents::Vector{Union{Nothing,Value}}
+    types::Vector{Union{Nothing,Value}}
     slots::Vector{Int}
 end
-ValueParents(n=16384) = ValueParents(fill(nothing,n),fill(nothing,n),Int[])
-@inline parentslot(c,v) = 1+Int(objectid(v) & UInt(length(c.keys)-1))
-@inline function Base.get(c::ValueParents,v::Value,default::Value)::Value
+ValueTypes(n=16384) = ValueTypes(fill(nothing,n),fill(nothing,n),Int[])
+@inline valuetypeslot(c,v) = 1+Int(objectid(v) & UInt(length(c.keys)-1))
+@inline function Base.get(c::ValueTypes,v::Value,default::Value)::Value
     Base.@nospecialize v default
-    i = parentslot(c,v)
-    (@inbounds c.keys[i]) === v ? (@inbounds c.parents[i])::Value : default
+    i = valuetypeslot(c,v)
+    (@inbounds c.keys[i]) === v ? (@inbounds c.types[i])::Value : default
 end
-function Base.setindex!(c::ValueParents,parent::Value,v::Value)
-    Base.@nospecialize v parent
-    i = parentslot(c,v)
+function Base.setindex!(c::ValueTypes,ty::Value,v::Value)
+    Base.@nospecialize v ty
+    i = valuetypeslot(c,v)
     isnothing(@inbounds c.keys[i]) && push!(c.slots,i)
     @inbounds c.keys[i] = v
-    @inbounds c.parents[i] = parent
+    @inbounds c.types[i] = ty
     c
 end
-Base.length(c::ValueParents) = length(c.slots)
-function Base.empty!(c::ValueParents)
+Base.length(c::ValueTypes) = length(c.slots)
+function Base.empty!(c::ValueTypes)
     for i in c.slots
         @inbounds c.keys[i] = nothing
-        @inbounds c.parents[i] = nothing
+        @inbounds c.types[i] = nothing
     end
     empty!(c.slots)
     c
@@ -281,8 +270,20 @@ struct ProbeMiss
     b::Value
     depth::Int
     epoch::UInt64
+    available::Int
     proofs::Bool
+    parametersfirst::Bool
 end
+struct CongruenceMiss
+    a::Value
+    b::Value
+    depth::Int
+    epoch::UInt64
+    mask::UInt64
+    parametersfirst::Bool
+    available::Int
+end
+
 abstract type PendingCheck end
 
 Base.@kwdef mutable struct ExportEnv
@@ -298,6 +299,7 @@ Base.@kwdef mutable struct ExportEnv
     levels::Vector{Int32} = [ZERO]
     universes::Universes = Universes()
     arguments::Vector{Vector{Int32}} = [Int32[]]
+    singlelevels::NameTable{Vector{Int32}} = NameTable{Vector{Int32}}()
     levelbuf::Vector{Int32} = Int32[]
     argids::Dict{Vector{Int32},Int32} = Dict(Int32[] => Int32(1))
     literals::Vector{String} = String[]
@@ -320,8 +322,10 @@ Base.@kwdef mutable struct ExportEnv
     probelimit::Int = 1500
     probeepoch::UInt64 = 0
     probemisses::Vector{Union{Nothing,ProbeMiss}} = fill(nothing,2048)
+    congruencemisses::Vector{Union{Nothing,CongruenceMiss}} = fill(nothing,2048)
     parametersfirst::Bool = false
     forwardcongruence::Bool = false
+    retryconversion::Bool = false
     switchfuel::Int = 0
     quot::Dict{String,Int32} = Dict()
     native::NameTable{Symbol} = NameTable{Symbol}()
@@ -330,7 +334,7 @@ Base.@kwdef mutable struct ExportEnv
     intctors::NTuple{2,Int32} = (0,0)
     bools::NTuple{3,Int32} = (0,0,0)
     stringops::Vector{Int32} = Int32[]
-    families::Dict{Int32,Tuple{Int,Int,Vector{Int32}}} = Dict()
+    families::NameTable{Tuple{Int,Int,Vector{Int32}}} = NameTable{Tuple{Int,Int,Vector{Int32}}}()
     substitutions::Dict{Tuple{Vector{Int32},Vector{Int32}},Int32} = Dict()
     evaluations::ClosedValues = ClosedValues()
     checkedtypes::ClosedValues = ClosedValues()
@@ -343,8 +347,9 @@ Base.@kwdef mutable struct ExportEnv
     opentypes::CaptureCache = CaptureCache()
     freshbindings::Vector{Union{Nothing,Binding}} = fill(nothing,8192)
     freshslots::Vector{Int} = Int[]
-    equalvalues::ValueParents = ValueParents()
-    valuedomains::Union{Nothing,ValueParents} = nothing
+    # Values whose equivalence links must be cleared together.
+    equalvalues::Vector{Value} = Value[]
+    valuedomains::Union{Nothing,ValueTypes} = nothing
     proofheads::BitSet = BitSet()
     proofargs::Vector{UInt64} = UInt64[0]
     predicates::Dict{Int32,Int} = Dict()

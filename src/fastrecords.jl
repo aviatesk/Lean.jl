@@ -32,7 +32,7 @@ end
     name(e,binder)
     Node(tag,term(e,dom),term(e,body))
 end
-function fastname!(e,s,offset)
+function fastname!(e::ExportEnv,s,offset)
     c = Cursor(s,offset)
     id = index!(c)
     if eat!(c,",\"str\":{\"pre\":")
@@ -68,7 +68,7 @@ function fastname!(e,s,offset)
     end
     true
 end
-function fastrecord!(e,s)
+function fastrecord!(e::ExportEnv,s)
     c = Cursor(s,1)
     if eat!(c,"{\"app\":{\"arg\":")
         arg = index!(c)
@@ -130,4 +130,62 @@ function fastrecord!(e,s)
     eat!(c,"}") && c.i > sizeof(s) || return false
     addnode!(e,id,node)
     true
+end
+
+# Parse the common compact application record directly in the input block.
+# Any different layout, including a record crossing the block, uses the
+# ordinary line reader.
+@inline function compactindex!(c)::Int32
+    s = c.text
+    first = c.i
+    n = sizeof(s)
+    first <= n || return Int32(-1)
+    digit = Int(@inbounds(codeunit(s,first))) - 48
+    0 <= digit <= 9 || return Int32(-1)
+    x = Int64(digit)
+    i = first+1
+    if Base.ENDIAN_BOM == 0x04030201 && i+6 <= n
+        GC.@preserve s word = unsafe_load(Ptr{UInt64}(pointer(s,first)))
+        # Detect eight ASCII digits and combine adjacent decimal places.
+        if (word & 0xf0f0f0f0f0f0f0f0) == 0x3030303030303030 &&
+           ((word+0x0606060606060606) & 0xf0f0f0f0f0f0f0f0) == 0x3030303030303030
+            digits = word & 0x0f0f0f0f0f0f0f0f
+            pairs = (digits*UInt64(10) + (digits >> 8)) & 0x00ff00ff00ff00ff
+            quads = (pairs*UInt64(100) + (pairs >> 16)) & 0x0000ffff0000ffff
+            x = Int64((quads & 0xffff)*UInt64(10000) + (quads >> 32))
+            i += 7
+        end
+    end
+    while i <= n
+        digit = Int(@inbounds(codeunit(s,i))) - 48
+        0 <= digit <= 9 || break
+        x = 10x+digit
+        x < typemax(Int32) || return Int32(-1)
+        i += 1
+    end
+    i > first+1 && @inbounds(codeunit(s,first)) == 0x30 && return Int32(-1)
+    c.i = i
+    Int32(x)
+end
+
+@inline function fastapprecord!(e::ExportEnv,line,s,start)::Int
+    start+2 <= sizeof(s) && @inbounds(codeunit(s,start+2)) == 0x61 || return 0
+    c = Cursor(s,start)
+    eat!(c,"{\"app\":{\"arg\":") || return 0
+    arg = compactindex!(c)
+    arg >= 0 && eat!(c,",\"fn\":") || return 0
+    fn = compactindex!(c)
+    fn >= 0 && eat!(c,"},\"ie\":") || return 0
+    id = compactindex!(c)
+    id >= 0 && eat!(c,"}") || return 0
+    c.i <= sizeof(s) && @inbounds(codeunit(s,c.i)) == 0x0a || return 0
+    line[] += 1
+    if e.termids.firstgap == typemax(Int32) && id == length(e.nodes) && max(fn,arg) < id
+        f,a = fn+Int32(1),arg+Int32(1)
+        push!(e.nodes,applicationnode(e,f,a))
+        applicationfacts!(e,f,a)
+    else
+        addnode!(e,id,Node(App,term(e,fn),term(e,arg)))
+    end
+    c.i+1
 end

@@ -11,14 +11,17 @@ function natmul(x::UInt64,y::UInt64)
     overflow ? BigInt(x)*y : n
 end
 
-function numeral(e,@nospecialize(v::Value))::Union{Nothing,UInt64,BigInt}
+function numeral(e::ExportEnv,@nospecialize(v::Value))::Union{Nothing,UInt64,BigInt}
     _,z,s = e.nat
     n = 0
     while true
         v = whnf(e,v)
         v isa VNat && return iszero(n) ? v.value : natadd(v.value,UInt64(n))
         v isa VConst && v.name == z && return UInt64(n)
-        v isa VApp && v.fn isa VConst && v.fn.name == s || return nothing
+        v isa VApp || return nothing
+        succ = v.fn
+        succ isa VConst || return nothing
+        succ.name == s || return nothing
         v = v.arg
         n += 1
     end
@@ -26,7 +29,7 @@ end
 
 # Separate a bounded, concrete successor suffix from its arbitrary base.
 # Stop at a named constant so a shared expensive definition stays folded.
-function natoffset(e,v)
+function natoffset(e::ExportEnv,@nospecialize(v::Value))
     n = 0
     steps = 0
     while steps < 32
@@ -38,9 +41,10 @@ function natoffset(e,v)
             v = v.arg
         elseif h isa VConst && v.arity == 2 && get(e.native,h.name,:none) === :add
             m = numeral(e,v.arg)
-            (isnothing(m) || m > 4096) && return nothing
+            isnothing(m) && return nothing
+            m > 4096 && return nothing
             n += Int(m)
-            v = v.fn.arg
+            v = (v.fn::VApp).arg
         else
             next = unfold(e,v)
             isnothing(next) && break
@@ -50,7 +54,7 @@ function natoffset(e,v)
     end
     (v,n)
 end
-function sameoffset(e,a,b)
+function sameoffset(e::ExportEnv,@nospecialize(a::Value),@nospecialize(b::Value))
     a0 = natoffset(e,a)
     isnothing(a0) && return nothing
     b0 = natoffset(e,b)
@@ -63,7 +67,7 @@ function sameoffset(e,a,b)
     Some(n == m)
 end
 
-function stringops!(e)
+function stringops!(e::ExportEnv)
     isempty(e.stringops) || return
     function findpath(xs...)
         id = Int32(1)
@@ -90,7 +94,8 @@ function stringops!(e)
     same(ty(chars,empty),star)
     char = VConst(chars,empty)
     function specialize(t,arg,dom)
-        t isa VBinder && t.pi || reject("expected a string primitive function")
+        t isa VBinder || reject("expected a string primitive function")
+        t.pi || reject("expected a string primitive function")
         same(t.dom,dom)
         enter(e,t,arg)
     end
@@ -105,7 +110,7 @@ function stringops!(e)
     append!(e.stringops,[string,chars,nil,cons,ofnat,oflist])
 end
 
-function expandstring(e,text)
+function expandstring(e::ExportEnv,text)
     stringops!(e)
     _,chars,nil,cons,ofnat,oflist = e.stringops
     char = VConst(chars,NOLEVELS)
@@ -121,13 +126,15 @@ end
 # A term under a binder can still compute to a literal when a saturated
 # definition ignores its arguments. Use the checked lambda body and its
 # universe substitution to distinguish that case from a neutral variable.
-function numericarg(e,@nospecialize(v::Value))::Bool
+function numericarg(e::ExportEnv,@nospecialize(v::Value))::Bool
     closedarg(e,v,128) && return true
     app = force(v)
     app isa VNat && return true
-    app isa VApp && app.head isa VConst || return false
+    app isa VApp || return false
+    head = app.head
+    head isa VConst || return false
     !isnothing(app.normal) && return app.normal isa VNat
-    d = e.declarations[app.head.name]
+    d = e.declarations[head.name]
     id = d.body
     id == 0 && return false
     for _ in 1:app.arity
@@ -136,7 +143,7 @@ function numericarg(e,@nospecialize(v::Value))::Bool
         id = n.b
     end
     e.nodes[id].tag == NatLit || return false
-    app.normal = evaluate(e,id,Scope(nothing,d.params,app.head.levels))
+    app.normal = evaluate(e,id,Scope(nothing,d.params,head.levels))
     true
 end
 
@@ -144,12 +151,16 @@ end
 # Derive its projection and recursor prefix by unfolding the certified add
 # on fresh variables. Match every argument of the prefix, including motives
 # and minor premises, before using the literal major premise as an offset.
-function projectedoffset(e,term)
-    proj = term.head
+function projectedoffset(e::ExportEnv,term::VApp)
+    proj = term.head::VProj
     rec = force(proj.source)
-    rec isa VApp && rec.head isa VConst && haskey(e.recursors,rec.head.name) || return nothing
+    rec isa VApp || return nothing
+    rechead = rec.head
+    rechead isa VConst || return nothing
+    haskey(e.recursors,rechead.name) || return nothing
     n = force(rec.arg)
-    n isa VNat && n.value >= 8 || return nothing
+    n isa VNat || return nothing
+    n.value >= 8 || return nothing
     add = get(e.parts,(e.nat[1],"add"),Int32(0))
     get(e.native,add,:none) === :add || return nothing
     dom = VConst(e.nat[1],NOLEVELS)
@@ -157,7 +168,7 @@ function projectedoffset(e,term)
     v = VApp(VApp(VConst(add,NOLEVELS),x),y)
     for _ in 1:8
         if v isa VApp && v.arity == 1 && v.head isa VProj
-            p = v.head
+            p = v.head::VProj
             p.name == proj.name && p.index == proj.index && force(v.arg) === x || return nothing
             r = whnf(e,p.source)
             if r isa VApp && force(r.arg) === y && fastsame(e,r.fn,rec.fn,8)
@@ -171,17 +182,23 @@ function projectedoffset(e,term)
     nothing
 end
 
-issucc(e,v) = v isa VApp && v.arity == 1 && v.head isa VConst && v.head.name == e.nat[3]
+function issucc(e::ExportEnv,@nospecialize(v::Value))::Bool
+    v isa VApp || return false
+    v.arity == 1 || return false
+    h = v.head
+    h isa VConst && h.name == e.nat[3]
+end
 
 # Cancel the same successor steps on both sides of a certified comparison.
 # A neutral remainder is compared using the original operation.
-function canceloffset(e,call)
-    left,right = force(call.fn.arg),force(call.arg)
+function canceloffset(e::ExportEnv,call::VApp)
+    left,right = force((call.fn::VApp).arg),force(call.arg)
     literal_on_right = right isa VNat || (!(left isa VNat) && issucc(e,left))
     lit,term = literal_on_right ? (right,left) : (left,right)
     nlit = lit isa VNat ? lit.value :
         issucc(e,term) && numericarg(e,lit) ? numeral(e,lit) : nothing
-    !isnothing(nlit) && nlit >= 8 || return nothing
+    isnothing(nlit) && return nothing
+    nlit >= 8 || return nothing
     suffix = 0
     for _ in 1:16
         term = force(term)
@@ -193,7 +210,7 @@ function canceloffset(e,call)
             continue
         elseif term.arity == 2 && h isa VConst && get(e.native,h.name,:none) === :add
             n = numeral(e,term.arg)
-            base = term.fn.arg
+            base = (term.fn::VApp).arg
         elseif term.arity == 1 && h isa VProj
             n = projectedoffset(e,term)
             base = term.arg
@@ -202,7 +219,8 @@ function canceloffset(e,call)
             isnothing(term) && return nothing
             continue
         end
-        !isnothing(n) && suffix <= nlit && 0 < n <= nlit-suffix || return nothing
+        isnothing(n) && return nothing
+        suffix <= nlit && 0 < n <= nlit-suffix || return nothing
         rest = VNat(nlit-suffix-n)
         args = literal_on_right ? (base,rest) : (rest,base)
         return applied(e,call.head,args)
@@ -210,7 +228,7 @@ function canceloffset(e,call)
     nothing
 end
 
-function nativeop(e,op,@nospecialize(a::Value),@nospecialize(b::Value))::Union{Nothing,Value}
+function nativeop(e::ExportEnv,op,@nospecialize(a::Value),@nospecialize(b::Value))::Union{Nothing,Value}
     numericarg(e,a) && numericarg(e,b) || return nothing
     x = numeral(e,a)
     isnothing(x) && return nothing
@@ -219,7 +237,7 @@ function nativeop(e,op,@nospecialize(a::Value),@nospecialize(b::Value))::Union{N
     computeop(e,op,x,y)
 end
 
-function computeop(e,op,x,y)::Value
+function computeop(e::ExportEnv,op,x,y)::Value
     if op === :add
         return VNat(natadd(x,y))
     elseif op === :mul
@@ -258,16 +276,16 @@ function computeop(e,op,x,y)::Value
     VConst((op === :beq ? x == y : x <= y) ? t : f,NOLEVELS)
 end
 
-function closedarg(e,v,budget)::Bool
+function closedarg(e::ExportEnv,@nospecialize(v::Value),budget::Int)::Bool
     v isa Union{VConst,VNat,VString,VSort} && return true
-    v isa VVar && return false
+    v isa EquivValue || return false
     v.ground && return true
     budget <= 0 && return false
     ground = closednode(e,v,budget)
     ground && (v.ground = true)
     ground
 end
-function closednode(e,v,budget)::Bool
+function closednode(e::ExportEnv,@nospecialize(v::EquivValue),budget::Int)::Bool
     v isa VApp && return closedarg(e,v.fn,budget-1) && closedarg(e,v.arg,budget-1)
     v isa VProj && return closedarg(e,v.source,budget-1)
     if v isa Delayed
@@ -289,7 +307,7 @@ end
 # Establish the defining equations on symbolic arguments. This enables native
 # computation only for the checked implementation of the operation, even if
 # the input gives an unrelated definition the same name and type.
-function certifyop!(e,id)
+function certifyop!(e::ExportEnv,id)
     nat,zero,succ = e.nat
     nat == 0 && return
     parent, label = e.components[id]
@@ -304,7 +322,7 @@ function certifyop!(e,id)
     f(a,b) = VApp(VApp(c(id),a),b)
     x,y = VVar(0,c(nat)),VVar(1,c(nat))
     eq(a,b) = compareval(e,a,b,2)
-    old = e.fuel
+    old,depth = e.fuel,e.convdepth
     e.fuel = 40_000
     try
         ty = evaluate(e,d.ty,Scope(nothing,Int32[],Int32[]))
@@ -341,27 +359,34 @@ function certifyop!(e,id)
     catch err
         err isa Verdict || rethrow()
     finally
-        e.fuel = old
+        e.fuel,e.convdepth = old,depth
     end
 end
 
 # Convert only checked Int constructors. Magnitudes up to UInt64 fit in
 # Int128 on either side of zero (negSucc n denotes -(n+1)).
-function signednumber(e,v::Value)::Union{Nothing,Int128,BigInt}
+function signednumber(e::ExportEnv,v::Value)::Union{Nothing,Int128,BigInt}
     Base.@nospecialize v
     v = force(v)
-    if !(v isa VApp && v.arity == 1 && v.head isa VConst && v.head.name in e.intctors)
+    if !intconstructor(e,v)
         closedarg(e,v,32) || return nothing
         v = whnf(e,v)
     end
-    v isa VApp && v.arity == 1 && v.head isa VConst && v.head.name in e.intctors || return nothing
-    numericarg(e,v.arg) || return nothing
-    n = numeral(e,v.arg)
+    intconstructor(e,v) || return nothing
+    app = v::VApp
+    numericarg(e,app.arg) || return nothing
+    n = numeral(e,app.arg)
     isnothing(n) && return nothing
     m = n isa UInt64 ? Int128(n) : n
-    v.head.name == e.intctors[1] ? m : -m-1
+    (app.head::VConst).name == e.intctors[1] ? m : -m-1
 end
-function signedop(e,v,op)::Union{Nothing,Value}
+function intconstructor(e::ExportEnv,@nospecialize(v::Value))::Bool
+    v isa VApp || return false
+    v.arity == 1 || return false
+    h = v.head
+    h isa VConst && h.name in e.intctors
+end
+function signedop(e::ExportEnv,v::VApp,op::Symbol)::Union{Nothing,Value}
     e.whnfdepth > 32 && return nothing
     unary = op === :neg
     v.arity == (unary ? 1 : 2) || return nothing

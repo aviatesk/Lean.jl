@@ -1,11 +1,12 @@
 const NOLEVELS = Int32[]
-abstract type VNat <: Value end
-struct VSmallNat <: VNat
+struct VSmallNat <: Value
     value::UInt64
 end
-struct VBigNat <: VNat
+struct VBigNat <: Value
     value::BigInt
 end
+# A concrete union keeps numeral tests free of runtime subtype queries.
+const VNat = Union{VSmallNat,VBigNat}
 VNat(n::UInt64) = VSmallNat(n)
 VNat(n::Integer) = 0 <= n <= typemax(UInt64) ? VSmallNat(UInt64(n)) : VBigNat(BigInt(n))
 struct VString <: Value
@@ -28,8 +29,10 @@ mutable struct VApp <: Value
     head::Value
     normal::Union{Nothing,Value}
     arity::Int32
+    equivalent::Union{Nothing,Value}
     ground::Bool
 end
+VApp(f,x,h,n,a,g) = VApp(f,x,h,n,a,nothing,g)
 function VApp(f,x)
     if f isa VApp
         f.arity == typemax(Int32) && decline("application arity limit")
@@ -37,22 +40,23 @@ function VApp(f,x)
     end
     VApp(f,x,f,nothing,Int32(1),false)
 end
-headval(v) = v isa VApp ? v.head : v
+headval(@nospecialize(v::Value))::Value = v isa VApp ? v.head : v
 mutable struct VProj <: Value
     name::Int32
     index::Int32
     source::Value
     normal::Union{Nothing,Value}
+    equivalent::Union{Nothing,Value}
     ground::Bool
 end
-VProj(n,i,v) = VProj(n,i,v,nothing,false)
+VProj(n,i,v) = VProj(n,i,v,nothing,nothing,false)
 depth(::Nothing) = 0
 depth(ctx::Binding) = ctx.depth
 bind(ctx, val, ty) = Binding(val, ty, ctx, depth(ctx)+1)
 # Sibling binders can use the same generic variable under the exact same
 # parent and domain. Nested binders have a different parent even when their
 # types agree. The hash selects a slot and identity checks decide reuse.
-function freshbinding(e,ctx,dom)::Binding
+function freshbinding(e::ExportEnv,ctx,dom)::Binding
     key = objectid(ctx) ⊻ bitrotate(objectid(dom),17)
     i = 1+Int(key & UInt(length(e.freshbindings)-1))
     prior = @inbounds e.freshbindings[i]
@@ -66,11 +70,12 @@ function freshbinding(e,ctx,dom)::Binding
 end
 # Most binder scopes revisit just one shared expression. Allocate the hash
 # table on the second distinct key, keeping the common single entry inline.
-cached(::Nothing,id) = nothing
+cached(::Nothing,_) = nothing
 function cached(c::LocalCache,id)::Union{Nothing,Value}
     c.id == id && return c.value
-    isnothing(c.rest) && return nothing
-    entry = get(c.rest,id,nothing)
+    rest = c.rest
+    isnothing(rest) && return nothing
+    entry = get(rest,id,nothing)
     isnothing(entry) ? nothing : entry.value
 end
 remember(::Nothing,id,v) = LocalCache(id,v,nothing)
@@ -78,8 +83,12 @@ function remember(c::LocalCache,id,@nospecialize(v::Value))
     if c.id == id
         c.value = v
     else
-        isnothing(c.rest) && (c.rest = Dict{Int32,ValueEntry}())
-        c.rest[id] = ValueEntry(v)
+        rest = c.rest
+        if isnothing(rest)
+            rest = Dict{Int32,ValueEntry}()
+            c.rest = rest
+        end
+        rest[id] = ValueEntry(v)
     end
     c
 end
@@ -99,7 +108,8 @@ rescope(s,ctx) = Scope(ctx,s.sub)
 @inline function localcached(s,field,id)
     isnothing(s.ctx) && return nothing
     c = s.ctx.caches
-    (isnothing(c) || c.sub !== s.sub) && return nothing
+    isnothing(c) && return nothing
+    c.sub !== s.sub && return nothing
     cached(getproperty(c,field),id)
 end
 @inline function localremember!(s,field,id,value)
@@ -111,7 +121,7 @@ end
     end
     setproperty!(c,field,remember(getproperty(c,field),id,value))
 end
-function substid!(e,s)
+function substid!(e::ExportEnv,s)
     sub = s.sub
     if sub.id == 0
         sub.id = get!(e.substitutions,(sub.params,sub.levels)) do
@@ -122,25 +132,28 @@ function substid!(e,s)
 end
 # Substitution 1 is the empty substitution. A term without universe
 # parameters has the same interpretation under every universe substitution.
-termsubstid(e,id,s) = e.facts[id].leveldependent ? substid!(e,s) : Int32(1)
-samelevels(e,id,a,b) = !e.facts[id].leveldependent || a.sub === b.sub || (a.sub.params == b.sub.params && a.sub.levels == b.sub.levels)
+termsubstid(e::ExportEnv,id,s) = e.facts[id].leveldependent ? substid!(e,s) : Int32(1)
+samelevels(e::ExportEnv,id,a,b) = !e.facts[id].leveldependent || a.sub === b.sub ||
+    (a.sub.params == b.sub.params && a.sub.levels == b.sub.levels)
 mutable struct Delayed <: Value
     env::ExportEnv
     scope::Scope
     result::Union{Nothing,Value}
     expr::Int32
+    equivalent::Union{Nothing,Value}
     ground::Bool
 end
-Delayed(e,id,s,result) = Delayed(e,s,result,id,false)
-force(v::Value) = v
-function force(v::Delayed)::Value
+Delayed(e::ExportEnv,id,s,result) = Delayed(e,s,result,id,nothing,false)
+# One method keeps calls on abstract values statically dispatched.
+@inline force(@nospecialize(v::Value))::Value = v isa Delayed ? forcedelayed(v) : v
+function forcedelayed(v::Delayed)::Value
     result = v.result
     isnothing(result) || return result
     result = evaluate(v.env,v.expr,v.scope)
     v.result = result
     result
 end
-function delay(e,id,s,binderdomain=false)::Value
+function delay(e::ExportEnv,id,s::Scope,binderdomain::Bool=false)::Value
     n = e.nodes[id]
     n.tag == Bound && return lookup(s.ctx,n.a).val
     if n.tag in (App,LetTerm,Proj) || (binderdomain && n.tag in (Pi,Lam))
@@ -168,19 +181,21 @@ struct Closure
     scope::Scope
     body::Int32
     infertype::Bool
+    Closure(body::Integer,s::Scope,infer::Bool) = new(s,body,infer)
 end
-Closure(body::Integer,s::Scope,infer::Bool) = Closure(s,body,infer)
 mutable struct VBinder <: Value
     dom::Value
     closure::Closure
     lastarg::Union{Nothing,Value}
     lastresult::Union{Nothing,Value}
     pi::Bool
+    equivalent::Union{Nothing,Value}
     ground::Bool
 end
-VBinder(pi,dom,c) = VBinder(dom,c,nothing,nothing,pi,false)
+VBinder(pi,dom,c) = VBinder(dom,c,nothing,nothing,pi,nothing,false)
 function lookup(ctx, i)
-    (isnothing(ctx) || i >= ctx.depth) && reject("free de Bruijn index")
+    isnothing(ctx) && reject("free de Bruijn index")
+    i >= ctx.depth && reject("free de Bruijn index")
     for _ in 1:i
         ctx = ctx.link
     end
@@ -199,11 +214,23 @@ function instantiate(u, id, scope)::Int32
     b = n.tag == LSucc ? 0 : instantiate(u,n.b,scope)
     universe!(u,n.tag,a,b)
 end
-function constant(e, n, s)
+function constant(e::ExportEnv, n::Node, s::Scope)::VConst
     d = get(e.declarations,n.a,nothing)
     isnothing(d) && reject("undeclared constant $(n.a)")
     levels = e.arguments[n.b]
     length(levels) == length(d.params) || reject("universe arity mismatch")
+    isempty(levels) && return VConst(n.a,NOLEVELS)
+    # Share the instantiated singleton across constants and scopes.
+    if length(levels) == 1
+        raw = only(levels)
+        u = instantiate(e.universes,raw,s)
+        shared = get(e.singlelevels,u,nothing)
+        if isnothing(shared)
+            shared = u == raw ? levels : Int32[u]
+            e.singlelevels[u] = shared
+        end
+        return VConst(n.a,shared)
+    end
     result = levels
     for i in eachindex(levels)
         u = instantiate(e.universes,levels[i],s)
@@ -214,7 +241,7 @@ function constant(e, n, s)
     end
     VConst(n.a,result)
 end
-function enter(e, b::VBinder, arg::Value)::Value
+function enter(e::ExportEnv, b::VBinder, arg::Value)::Value
     Base.@nospecialize arg
     c = b.closure
     previous = b.lastresult
@@ -243,7 +270,7 @@ end
     end
     objectid(v)
 end
-function applyval(e, fn::Value, arg::Value)::Value
+function applyval(e::ExportEnv, fn::Value, arg::Value)::Value
     Base.@nospecialize fn arg
     fn = force(fn)
     if fn isa VBinder && !fn.pi
@@ -274,12 +301,13 @@ function applyval(e, fn::Value, arg::Value)::Value
 end
 # A conversion step exposes one definition so it can meet the opposite
 # head. Only the WHNF driver requests further reduction of a matcher major.
-function unfold(e, v::Value, strict=false)::Union{Nothing,Value}
+function unfold(e::ExportEnv, v::Value, strict=false)::Union{Nothing,Value}
     Base.@nospecialize v
     e.fuel -= 1
     e.fuel > 0 || decline("conversion step limit")
     if v isa Union{VApp,VProj}
-        !isnothing(v.normal) && return v.normal === v ? nothing : v.normal
+        normal = v.normal
+        isnothing(normal) || return normal === v ? nothing : normal
         step = reducehead(e,v,strict)
         if !isnothing(step)
             v.normal = step
@@ -290,7 +318,7 @@ function unfold(e, v::Value, strict=false)::Union{Nothing,Value}
     end
     reducehead(e,v,strict)
 end
-function reducehead(e,v,strict)::Union{Nothing,Value}
+function reducehead(e::ExportEnv,@nospecialize(v::Value),strict::Bool)::Union{Nothing,Value}
     if v isa Delayed
         return force(v)
     elseif v isa VString
@@ -336,8 +364,9 @@ function reducehead(e,v,strict)::Union{Nothing,Value}
                 d = e.declarations[head.name]
                 if d.body != 0
                     prefix = v.fn
-                    if prefix isa VApp && !isnothing(prefix.normal) && prefix.normal !== prefix
-                        return applyval(e,prefix.normal,v.arg)
+                    reduced = prefix isa VApp ? prefix.normal : nothing
+                    if !isnothing(reduced) && reduced !== prefix
+                        return applyval(e,reduced,v.arg)
                     end
                     return unfoldbody(e,v,head,d,strict)
                 end
@@ -349,13 +378,12 @@ function reducehead(e,v,strict)::Union{Nothing,Value}
     end
     nothing
 end
-@inline function whnf(e,v)::Value
-    Base.@nospecialize v
+@inline function whnf(e::ExportEnv,@nospecialize(v::Value))::Value
     (v isa VBinder || v isa VSort || v isa VVar || v isa VSmallNat || v isa VBigNat) && return v
     v isa Union{VApp,VProj} && v.normal === v && return v
     reduciblewhnf(e,v)
 end
-function reduciblewhnf(e,v::Value)::Value
+function reduciblewhnf(e::ExportEnv,v::Value)::Value
     Base.@nospecialize v
     start = v
     e.whnfdepth >= 768 && decline("conversion depth limit")
@@ -388,7 +416,7 @@ struct ArithmeticFrame
     left::Union{Nothing,UInt64,BigInt}
     successors::Int
 end
-function deepwhnf(e,v)::Value
+function deepwhnf(e::ExportEnv,@nospecialize(v::Value))::Value
     frames = Union{EliminationFrame,ArithmeticFrame}[]
     start = v
     while true
@@ -401,24 +429,26 @@ function deepwhnf(e,v)::Value
                 # Expose the projected function before applying its arguments.
                 # Normalizing a partially applied Nat.div here would unfold
                 # its implementation before the numeral reducer sees both args.
-                projection = v.head
-                if !isnothing(projection.normal) && projection.normal !== projection
-                    result = applyspine(e,projection.normal,v)
+                projection = v.head::VProj
+                projected = projection.normal
+                if !isnothing(projected) && projected !== projection
+                    result = applyspine(e,projected,v)
                     v.normal = result
                     v = result
                     continue
                 end
                 major,apply = projection.source,true
             elseif v.head isa VConst
-                op = v.arity == 2 ? get(e.native,v.head.name,:none) : :none
-                if op !== :none && numericarg(e,v.fn.arg) && numericarg(e,v.arg)
+                vhead = v.head::VConst
+                op = v.arity == 2 ? get(e.native,vhead.name,:none) : :none
+                if op !== :none && numericarg(e,(v.fn::VApp).arg) && numericarg(e,v.arg)
                     e.fuel -= 1
                     e.fuel > 0 || decline("conversion step limit")
                     push!(frames,ArithmeticFrame(start,v,op,nothing,0))
-                    start = v = v.fn.arg
+                    start = v = (v.fn::VApp).arg
                     continue
                 end
-                r = get(e.recursors,v.head.name,nothing)
+                r = get(e.recursors,vhead.name,nothing)
                 if !isnothing(r)
                     n = r.nparams+r.nmotives+r.nminors+r.nindices+1
                     if v.arity == n
@@ -432,7 +462,7 @@ function deepwhnf(e,v)::Value
         if !isnothing(major)
             e.fuel -= 1
             e.fuel > 0 || decline("conversion step limit")
-            push!(frames,EliminationFrame(start,v,apply))
+            push!(frames,EliminationFrame(start,v::Union{VApp,VProj},apply))
             start = v = major
             continue
         end
@@ -452,16 +482,17 @@ function deepwhnf(e,v)::Value
                 if !isnothing(number) && frame.successors != 0
                     number = natadd(number,UInt64(frame.successors))
                 end
-                if isnothing(number) && v isa VApp && v.arity == 1 && v.head isa VConst && v.head.name == e.nat[3]
+                if isnothing(number) && issucc(e,v)
                     push!(frames,ArithmeticFrame(frame.start,app,frame.op,frame.left,frame.successors+1))
                     start = v = v.arg
                     break
                 elseif isnothing(number)
                     # A closed axiom can have type Nat without being a literal.
                     # Its defining equation remains available for reduction.
-                    d = e.declarations[app.head.name]
-                    f = evaluate(e,d.body,Scope(nothing,d.params,app.head.levels))
-                    v = applyval(e,applyval(e,f,app.fn.arg),app.arg)
+                    apphead = app.head::VConst
+                    d = e.declarations[apphead.name]
+                    f = evaluate(e,d.body,Scope(nothing,d.params,apphead.levels))
+                    v = applyval(e,applyval(e,f,(app.fn::VApp).arg),app.arg)
                 elseif isnothing(frame.left)
                     push!(frames,ArithmeticFrame(frame.start,app,frame.op,number,0))
                     start = v = app.arg
@@ -475,8 +506,8 @@ function deepwhnf(e,v)::Value
             end
             elim = frame.elim
             start = frame.start
-            result = if frame.apply && elim.head isa VProj
-                projection = elim.head
+            result = if frame.apply && elim isa VApp && elim.head isa VProj
+                projection = elim.head::VProj
                 head = headval(v)
                 st = e.structures[projection.name]
                 if head isa VConst && head.name == st.ctor
@@ -485,13 +516,14 @@ function deepwhnf(e,v)::Value
                     applyspine(e,f,elim)
                 end
             elseif frame.apply
-                elim.fn === v ? nothing : applyval(e,v,elim.arg)
+                elimapp = elim::VApp
+                elimapp.fn === v ? nothing : applyval(e,v,elimapp.arg)
             elseif elim isa VProj
                 head = headval(v)
                 st = e.structures[elim.name]
                 head isa VConst && head.name == st.ctor ? spinearg(v,st.nparams+1+elim.index) : nothing
             else
-                iotastep(e,elim,v)
+                iotastep(e,elim::VApp,v)
             end
             if !isnothing(result)
                 elim.normal = result
@@ -503,7 +535,7 @@ function deepwhnf(e,v)::Value
         end
     end
 end
-function evaluate(e, id, s)::Value
+function evaluate(e::ExportEnv, id, s)::Value
     if e.facts[id].support == 0 && e.nodes[id].tag in (App,Pi,Lam,LetTerm,Proj,ConstTerm)
         key = (id,termsubstid(e,id,s))
         val = get(e.evaluations,key,nothing)
@@ -511,8 +543,7 @@ function evaluate(e, id, s)::Value
         val = evalnode(e,id,isnothing(s.ctx) ? s : rescope(s,nothing))
         e.evaluations[key] = val
         return val
-    elseif (e.facts[id].support <= 63 && (e.nodes[id].tag == Lam ||
-            (e.nodes[id].tag == Pi && ispow2(e.facts[id].mask)))) ||
+    elseif (e.facts[id].support <= 63 && e.nodes[id].tag == Pi && ispow2(e.facts[id].mask)) ||
            (e.facts[id].uses == 2 && e.nodes[id].tag in (App,Lam,Pi,LetTerm,Proj))
         e.facts[id].support <= 63 && return capturedvalue(evalnode,e,id,s,e.openvalues)
         val = localcached(s,:evaluated,id)
@@ -537,9 +568,9 @@ end
     end
     true
 end
-openthunk(e,id,s) = Delayed(e,id,s,nothing)
-checkopen(e,id,s) = infernode(e,id,s,true)
-@inline function capturekey(e,id,s,cache)
+openthunk(e::ExportEnv,id,s) = Delayed(e,id,s,nothing)
+checkopen(e::ExportEnv,id,s) = infernode(e,id,s,true)
+@inline function capturekey(e::ExportEnv,id,s,cache)
     bits = e.facts[id].mask
     d = trailing_zeros(bits)
     binding = lookup(s.ctx,d)
@@ -590,7 +621,7 @@ function capturedvalue(f,e,id,s,cache)::Value
     isnothing(hit) || return hit
     captureput!(cache,i,key,binding,f(e,id,s))
 end
-function evalnode(e,id,s)::Value
+function evalnode(e::ExportEnv,id,s)::Value
     n = e.nodes[id]
     n.tag == Bound && return force(lookup(s.ctx,n.a).val)
     n.tag == SortTerm && return VSort(instantiate(e.universes,n.a,s))
@@ -623,12 +654,12 @@ function evalnode(e,id,s)::Value
     end
     decline("evaluation of $(n.tag)")
 end
-function sortof(e, id, s, checking=true)::Int32
+function sortof(e::ExportEnv, id, s, checking=true)::Int32
     v = whnf(e,infer(e,id,s,checking))
     v isa VSort || reject("expected a type")
     v.level
 end
-function infer(e, id, s, checking=true)::Value
+function infer(e::ExportEnv, id, s, checking=true)::Value
     if e.facts[id].support == 0
         key = (id,termsubstid(e,id,s))
         val = get(e.checkedtypes,key,nothing)
@@ -646,7 +677,7 @@ function infer(e, id, s, checking=true)::Value
     end
     infernode(e,id,s,checking)
 end
-function infernode(e,id,s,checking)::Value
+function infernode(e::ExportEnv,id,s,checking)::Value
     n = e.nodes[id]
     n.tag == Bound && return lookup(s.ctx,n.a).ty
     n.tag == SortTerm && return VSort(universe!(e.universes,LSucc,instantiate(e.universes,n.a,s)))
@@ -674,7 +705,8 @@ function infernode(e,id,s,checking)::Value
     elseif n.tag == App
         e.facts[id].appdepth >= 192 && return inferapps(e,id,s,checking)
         fn = whnf(e,infer(e,n.a,s,checking))
-        fn isa VBinder && fn.pi || reject("application of a non-function")
+        fn isa VBinder || reject("application of a non-function")
+        fn.pi || reject("application of a non-function")
         if n.c > 0
             binding = lookup(s.ctx,n.c-1)
             if checking
@@ -702,7 +734,7 @@ end
 # Applications in the same lexical scope form a DAG ordered by internal
 # expression ID. Compute deep chains from their leaves without growing the
 # native call stack. Lambdas retain their ordinary bidirectional check.
-function inferapps(e,root,s,checking)::Value
+function inferapps(e::ExportEnv,root,s,checking)::Value
     types = Dict{Int32,Union{Nothing,ValueEntry}}()
     todo = Int32[root]
     order = Int32[]
@@ -722,7 +754,8 @@ function inferapps(e,root,s,checking)::Value
         n = e.nodes[id]
         ty = e.nodes[n.a].tag == App ? (types[n.a]::ValueEntry).value : infer(e,n.a,s,checking)
         fn = whnf(e,ty)
-        fn isa VBinder && fn.pi || reject("application of a non-function")
+        fn isa VBinder || reject("application of a non-function")
+        fn.pi || reject("application of a non-function")
         if checking
             if e.nodes[n.b].tag == App
                 compareval(e,(types[n.b]::ValueEntry).value,fn.dom,depth(s.ctx)) ||
@@ -744,12 +777,13 @@ function inferapps(e,root,s,checking)::Value
     (types[root]::ValueEntry).value
 end
 
-function sameclosure(e,id,a,b,skip,budget)
+function sameclosure(e::ExportEnv,id,a,b,skip,budget)
     samelevels(e,id,a,b) || return false
     a.ctx === b.ctx && return true
     ca,cb = a.ctx,b.ctx
     for i in 1:e.facts[id].support-skip
-        (isnothing(ca) || isnothing(cb)) && return false
+        isnothing(ca) && return false
+        isnothing(cb) && return false
         if e.facts[id].support > 63 || !iszero((e.facts[id].mask >> (i-1+skip)) & 1)
             fastsame(e,ca.val,cb.val,budget-1) || return false
         end
@@ -758,7 +792,7 @@ function sameclosure(e,id,a,b,skip,budget)
     true
 end
 
-function captureseq(e,a,b,k)
+function captureseq(e::ExportEnv,a,b,k)
     if a.infertype || b.infertype || a.body != b.body ||
        !samelevels(e,a.body,a.scope,b.scope)
         return false
@@ -768,10 +802,15 @@ end
 
 parametersfirst(e) = e.parametersfirst || (e.speculative ? e.probeparametersfirst : e.fuel < e.switchfuel)
 
-function speculate(f,e,args...)
+@inline function speculate(f::F,e::ExportEnv,args...) where F
     e.speculative && return f(e,args...)
+    runprobe(f,e,e.probelimit,args...)
+end
+
+@inline function runprobe(f::F,e::ExportEnv,limit,args...) where F
     before = e.fuel
-    allowance = min(e.probelimit,before)
+    depth = e.convdepth
+    allowance = min(limit,before)
     beta = e.betas
     trialbeta = min(2allowance,beta)
     # Keep the surrounding argument order while the probe uses its own fuel.
@@ -787,15 +826,17 @@ function speculate(f,e,args...)
                            "numeral allocation limit") || rethrow()
         false
     finally
+        e.convdepth = depth
         e.speculative = false
         e.probeparametersfirst = false
         e.fuel = before - (allowance - e.fuel)
         e.betas = beta - (trialbeta - e.betas)
     end
 end
-function equalcaptures(e,id,ca,cb,k,skip)
+function equalcaptures(e::ExportEnv,id,ca,cb,k,skip)
     for i in 1:e.facts[id].support-skip
-        (isnothing(ca) || isnothing(cb)) && return false
+        isnothing(ca) && return false
+        isnothing(cb) && return false
         if e.facts[id].support > 63 || !iszero((e.facts[id].mask >> (i-1+skip)) & 1)
             compareval(e,ca.val,cb.val,k) || return false
         end
@@ -807,7 +848,7 @@ end
 # Prefer reducing the recursor with a visible constructor or closed major
 # premise. A recursor on open arithmetic can otherwise enumerate thousands
 # of predecessors before exposing the neutral variable.
-function recmajor(e,v)
+function recmajor(e::ExportEnv,@nospecialize(v::Value))
     v isa VApp || return nothing
     head = v.head
     head isa VConst || return nothing
@@ -818,7 +859,7 @@ function recmajor(e,v)
     spinearg(v,n)
 end
 
-function preferother(e,a::Value,b::Value)
+function preferother(e::ExportEnv,a::Value,b::Value)
     Base.@nospecialize a b
     major = recmajor(e,a)
     isnothing(major) && return false
@@ -837,19 +878,21 @@ function preferother(e,a::Value,b::Value)
         closedarg(e,other,12)
 end
 
-function deltaheight(e,v)
+function deltaheight(e::ExportEnv,@nospecialize(v::Value))::Int
     head = headval(v)
     head isa VConst || return -1
     d = e.declarations[head.name]
     d.body == 0 ? -1 : d.height
 end
-function nativevalue(e,v)
-    v isa VApp && v.arity == 2 || return nothing
+function nativevalue(e::ExportEnv,@nospecialize(v::Value))::Union{Nothing,Value}
+    v isa VApp || return nothing
+    v.arity == 2 || return nothing
     head = v.head
     head isa VConst || return nothing
     op = get(e.native,head.name,:none)
     op === :none && return nothing
-    v.normal isa VNat && return v.normal
+    normal = v.normal
+    normal isa VNat && return normal
     val = nativeop(e,op,(v.fn::VApp).arg,v.arg)
     if isnothing(val) && op in (:ble,:beq) && !e.speculative
         probe = speculate(canceloffset,e,v)
@@ -858,9 +901,10 @@ function nativevalue(e,v)
     isnothing(val) || (v.normal = val)
     val
 end
-function delta(e,v)
-    if v isa VApp && !isnothing(v.normal) && v.normal !== v
-        return v.normal
+function delta(e::ExportEnv,@nospecialize(v::Value))::Value
+    normal = v isa VApp ? v.normal : nothing
+    if !isnothing(normal) && normal !== v
+        return normal
     end
     val = nativevalue(e,v)
     isnothing(val) || return val
@@ -872,19 +916,19 @@ end
 
 # Saturated definitions commonly have several parameters. Enter the body once
 # and apply the existing argument spine in order without allocating a vector.
-function applyshortspine(e,f::Value,v::VApp)::Value
+function applyshortspine(e::ExportEnv,f::Value,v::VApp)::Value
     Base.@nospecialize f
     prefix = v.fn
     part = prefix isa VApp ? applyshortspine(e,f,prefix) : f
     applyval(e,part,v.arg)
 end
 
-function applyspine(e,@nospecialize(f::Value),v::VApp)::Value
+function applyspine(e::ExportEnv,@nospecialize(f::Value),v::VApp)::Value
     v.arity <= 32 && return applyshortspine(e,f,v)
     _,args = spine(v)
     applied(e,f,args)
 end
-function projectionbody(e,id)
+function projectionbody(e::ExportEnv,id)
     id == 0 && return nothing
     n = e.nodes[id]
     count = Int32(0)
@@ -897,14 +941,14 @@ function projectionbody(e,id)
     source.tag == Bound && source.a < count || return nothing
     FieldProjection(count,count-source.a,n.a,n.b)
 end
-function applysuffix(e,f::Value,v::VApp,count)::Value
+function applysuffix(e::ExportEnv,f::Value,v::VApp,count)::Value
     Base.@nospecialize f
     v.arity == count && return f
     applyval(e,applysuffix(e,f,v.fn::VApp,count),v.arg)
 end
 # Recognize checked wrappers whose recursor minors are the corresponding
 # outer branch applied to the constructor fields, ignoring every IH.
-function exprspine(e,id)
+function exprspine(e::ExportEnv,id)
     args = Int32[]
     n = e.nodes[id]
     while n.tag == App
@@ -916,12 +960,12 @@ end
 # After stripping the minor's lambdas, its outer parameters come first,
 # followed by constructor fields. Negative operands denote closed syntax
 # instantiated with the wrapper's own universe arguments.
-function matchoperand(e,id,count,bound)
+function matchoperand(e::ExportEnv,id,count,bound)
     n = e.nodes[id]
     n.tag == Bound && n.a < count+bound && return Int32(count+bound-n.a)
     e.facts[id].support == 0 ? -id : Int32(0)
 end
-function forwardbranch(e,id,count,b,extra)
+function forwardbranch(e::ExportEnv,id,count,b,extra)
     n = e.nodes[id]
     bound = 0
     while n.tag == Lam && bound < b.fields
@@ -955,11 +999,12 @@ function forwardbranch(e,id,count,b,extra)
     end
     CaseBranch(0,b.parameters,b.fields,ops)
 end
-function forwardcases(e,head,args,count)
+function forwardcases(e::ExportEnv,head,args,count)
     d = get(e.declarations,head.a,nothing)
     isnothing(d) && return nothing
     c = d.cases
-    !isnothing(c) && c.count <= length(args) || return nothing
+    isnothing(c) && return nothing
+    c.count <= length(args) || return nothing
     major = e.nodes[args[c.major]]
     projection = c.projection
     if major.tag == App && isnothing(projection)
@@ -968,7 +1013,8 @@ function forwardcases(e,head,args,count)
         pd = get(e.declarations,projhead.a,nothing)
         isnothing(pd) && return nothing
         projection = pd.projection
-        !isnothing(projection) && length(pargs) == projection.count || return nothing
+        isnothing(projection) && return nothing
+        length(pargs) == projection.count || return nothing
         major = e.nodes[pargs[projection.argument]]
     end
     major.tag == Bound && major.a < count || return nothing
@@ -984,7 +1030,7 @@ function forwardcases(e,head,args,count)
     end
     isempty(branches) ? nothing : CaseAnalysis(count,count-major.a,branches,projection)
 end
-function casesbody(e,id)
+function casesbody(e::ExportEnv,id)
     id == 0 && return nothing
     count = 0
     n = e.nodes[id]
@@ -1022,8 +1068,9 @@ function casesbody(e,id)
     end
     CaseAnalysis(count,count-major.a,branches)
 end
-casefield(major,b,i) = major isa VNat ? VNat(major.value-UInt64(1)) : spinearg(major,b.parameters+i)
-function casevalue(e,v,c,strict=false)::Union{Nothing,Value}
+casefield(@nospecialize(major::Value),b::CaseBranch,i)::Value =
+    major isa VNat ? VNat(major.value-UInt64(1)) : spinearg(major,b.parameters+i)
+function casevalue(e::ExportEnv,v::VApp,c::CaseAnalysis,strict::Bool=false)::Union{Nothing,Value}
     major = force(spinearg(v,c.major))
     if !isnothing(c.projection)
         p = c.projection
@@ -1034,13 +1081,15 @@ function casevalue(e,v,c,strict=false)::Union{Nothing,Value}
             major = whnf(e,major)
             h = headval(major)
         end
-        h isa VConst && h.name == st.ctor || return nothing
+        h isa VConst || return nothing
+        h.name == st.ctor || return nothing
         major = force(spinearg(major,st.nparams+p.field+1))
     end
     for _ in 1:8
         major isa Union{VApp,VProj} || break
         next = major.normal
-        (isnothing(next) || next === major) && break
+        isnothing(next) && break
+        next === major && break
         major = force(next)
     end
     if strict && e.whnfdepth < 32 && !(major isa VNat)
@@ -1060,7 +1109,8 @@ function casevalue(e,v,c,strict=false)::Union{Nothing,Value}
         arity = major isa VApp ? major.arity : 0
     end
     b = get(c.branches,cid,nothing)
-    !isnothing(b) && arity == b.parameters+b.fields || return nothing
+    isnothing(b) && return nothing
+    arity == b.parameters+b.fields || return nothing
     if !isnothing(b.call)
         val = branchcall(e,v,c.count,major,b,b.call)
     elseif isnothing(b.operands)
@@ -1069,25 +1119,26 @@ function casevalue(e,v,c,strict=false)::Union{Nothing,Value}
             val = applyval(e,val,casefield(major,b,i))
         end
     else
-        h = v.head
+        h = v.head::VConst
         scope = Scope(nothing,e.declarations[h.name].params,h.levels)
-        val = nothing
-        for (i,x) in enumerate(b.operands)
-            arg = if x < 0
-                i == 1 ? evaluate(e,-x,scope) : delay(e,-x,scope)
-            elseif x <= c.count
-                spinearg(v,x)
-            else
-                casefield(major,b,x-c.count)
-            end
-            val = i == 1 ? force(arg) : applyval(e,val,arg)
+        ops = b.operands
+        val = caseoperand(e,v,c.count,major,b,scope,first(ops),true)
+        for x in Iterators.drop(ops,1)
+            val = applyval(e,val,caseoperand(e,v,c.count,major,b,scope,x,false))
         end
     end
     applysuffix(e,val,v,c.count)
 end
+# A negative operand is a closed expression of the matcher definition; the
+# others select a matcher argument or a field of the major premise.
+function caseoperand(e::ExportEnv,v::VApp,count,@nospecialize(major::Value),b::CaseBranch,scope,x,head::Bool)::Value
+    x < 0 && return head ? evaluate(e,-x,scope) : delay(e,-x,scope)
+    arg = x <= count ? spinearg(v,x) : casefield(major,b,x-count)
+    head ? force(arg) : arg
+end
 # Replay the checked inner branch in its caller's lexical scope. Closed
 # operands from the inner definition use its own universe substitution.
-function branchcall(e,v,count,major,b,call)
+function branchcall(e::ExportEnv,v::VApp,count,@nospecialize(major::Value),b::CaseBranch,call::BranchCall)::Value
     h = v.head
     d = e.declarations[h.name]
     scope = Scope(nothing,d.params,h.levels)
@@ -1106,16 +1157,9 @@ function branchcall(e,v,count,major,b,call)
     else
         inner = constant(e,call.head,scope)
         closed = Scope(nothing,e.declarations[inner.name].params,inner.levels)
-        val = nothing
-        for (j,x) in enumerate(ops)
-            arg = if x < 0
-                delay(e,-x,closed)
-            elseif x <= call.arity
-                delay(e,call.args[x],scope)
-            else
-                casefield(major,b,x-call.arity)
-            end
-            val = j == 1 ? force(arg) : applyval(e,val,arg)
+        val = force(calloperand(e,call,major,b,scope,closed,first(ops)))
+        for x in Iterators.drop(ops,1)
+            val = applyval(e,val,calloperand(e,call,major,b,scope,closed,x))
         end
     end
     for i in call.arity+1:length(call.args)
@@ -1123,7 +1167,13 @@ function branchcall(e,v,count,major,b,call)
     end
     val
 end
-function unfoldbody(e,v,h,d,strict=false)::Value
+# Operands of a replayed inner branch, suspended in their own scopes.
+function calloperand(e::ExportEnv,call::BranchCall,@nospecialize(major::Value),b::CaseBranch,scope,closed,x)::Value
+    x < 0 && return delay(e,-x,closed)
+    x <= call.arity && return delay(e,call.args[x],scope)
+    casefield(major,b,x-call.arity)
+end
+function unfoldbody(e::ExportEnv,@nospecialize(v::Value),h::VConst,d::Declaration,strict::Bool=false)::Value
     if v isa VApp
         rule = get(e.listrules,h.name,nothing)
         if rule isa ListRule && rule.arity == v.arity
@@ -1158,7 +1208,11 @@ function unfoldbody(e,v,h,d,strict=false)::Value
     applyspine(e,f,v)
 end
 
-function projectioneq(e,a,b,k)
+function projectioneq(e::ExportEnv,a::VProj,b::VProj,k::Int)::Bool
+    an,bn = a.normal,b.normal
+    if !isnothing(an) && an !== a && !isnothing(bn) && bn !== b
+        return compareval(e,an,bn,k)
+    end
     left,right = force(a.source),force(b.source)
     st = e.structures[a.name]
     while true
@@ -1167,28 +1221,44 @@ function projectioneq(e,a,b,k)
         if lh == rh == -1
             lv,rv = force(left),force(right)
             l,r = headval(lv),headval(rv)
-            if l isa VConst && r isa VConst && l.name == r.name == st.ctor
-                return compareval(e,spinearg(lv,st.nparams+a.index+1),spinearg(rv,st.nparams+b.index+1),k)
+            arity = st.nparams + st.nfields
+            lc = l isa VConst && l.name == st.ctor && (lv isa VApp ? lv.arity : 0) == arity
+            rc = r isa VConst && r.name == st.ctor && (rv isa VApp ? rv.arity : 0) == arity
+            if lc
+                left = spinearg(lv,st.nparams+a.index+1)
+                a.normal = left
+                if rc
+                    right = spinearg(rv,st.nparams+b.index+1)
+                    b.normal = right
+                    return compareval(e,left,right,k)
+                end
+                return compareval(e,left,b,k)
+            elseif rc
+                right = spinearg(rv,st.nparams+b.index+1)
+                b.normal = right
+                return compareval(e,a,right,k)
             end
-            return compareval(e,left,right,k)
+            # The caller can still compare the original projection sources.
+            # Avoid opening a second, unconstrained comparison here.
+            return false
         end
         lh >= rh && (left = delta(e,left))
         rh >= lh && (right = delta(e,right))
     end
 end
 
-function projectedapps(e,a,b,k)
+function projectedapps(e::ExportEnv,a::VApp,b::VApp,k::Int)::Bool
     projectioneq(e,a.head,b.head,k) && sameargs(e,a,b,k)
 end
 
-function samehead(e,a::Value,b::Value)
+function samehead(e::ExportEnv,a::Value,b::Value)
     Base.@nospecialize a b
     a === b || (a isa VConst && b isa VConst && a.name == b.name &&
         length(a.levels) == length(b.levels) &&
         all(ueq(e.universes,u,v) for (u,v) in zip(a.levels,b.levels)))
 end
 
-function fastsame(e,a::Value,b::Value,budget)::Bool
+function fastsame(e::ExportEnv,a::Value,b::Value,budget::Int)::Bool
     Base.@nospecialize a b
     a === b && return true
     budget <= 0 && return false
@@ -1209,62 +1279,204 @@ function fastsame(e,a::Value,b::Value,budget)::Bool
 end
 
 # Check parameters first. Later arguments can depend on these parameters.
-function sameargs(e,a,b,k,mask=UInt64(0))::Bool
-    (a === b || !(a isa VApp)) && return true
-    sameargs(e,a.fn,b.fn,k,mask) || return false
+# Both spines have the same arity, so a non-application ends both.
+function sameargs(e::ExportEnv,@nospecialize(a::Value),@nospecialize(b::Value),k::Int,mask::UInt64=UInt64(0))::Bool
+    a === b || !(a isa VApp) || sameappargs(e,a,b::VApp,k,mask)
+end
+function sameappargs(e::ExportEnv,a::VApp,b::VApp,k::Int,mask::UInt64)::Bool
+    a === b && return true
+    left = a.fn
+    left isa VApp && !sameappargs(e,left,b.fn::VApp,k,mask) && return false
     # The earlier arguments now determine the same proposition on both sides.
     !iszero((mask >> (a.arity-1)) & 1) || compareval(e,a.arg,b.arg,k)
 end
 
-function compareval(e, a::Value, b::Value, k; proofs=true)::Bool
+# Repeated optional probes can revisit the same reducible head without
+# establishing congruence. Let the ordinary reduction paths decide equality.
+function probecongruence(e::ExportEnv,a::VApp,b::VApp,k::Int,mask::UInt64)::Bool
+    misses = e.congruencemisses
+    order = parametersfirst(e)
+    available = min(e.fuel,e.betas,e.speculative ? typemax(Int) : e.probelimit)
+    slot = 1+Int((applicationhash(a) ⊻ bitrotate(applicationhash(b),17) ⊻ mask) & UInt(length(misses)-1))
+    prior = @inbounds misses[slot]
+    if !isnothing(prior) && prior.epoch == e.probeepoch &&
+       prior.a === a && prior.b === b && prior.depth == k && prior.mask == mask &&
+       prior.parametersfirst == order && prior.available >= available
+        return false
+    end
+    (e.speculative ? sameargs(e,a,b,k,mask) : speculate(sameargs,e,a,b,k,mask)) && return true
+    @inbounds misses[slot] = CongruenceMiss(a,b,k,e.probeepoch,mask,order,available)
+    return false
+end
+
+const EquivValue = Union{Delayed,VApp,VBinder,VProj}
+
+function compareval(e::ExportEnv, a::Value, b::Value, k::Int; proofs::Bool=true)::Bool
     Base.@nospecialize a b
     a === b && return true
-    memo = a isa Union{Delayed,VApp,VBinder,VProj} && b isa Union{Delayed,VApp,VBinder,VProj}
-    if memo
-        ra,rb = equivroot(e,a),equivroot(e,b)
-        ra === rb && return true
-    end
+    a isa EquivValue || return comparecounted(e,a,b,k,proofs)
+    b isa EquivValue || return comparecounted(e,a,b,k,proofs)
+    equivroot(a) === equivroot(b) && return true
     # A miss can only cut short another optional probe. Full conversion
     # still decides every required check, and retries start a new epoch.
-    slot = 0
-    if e.speculative && memo
-        slot = 1+Int((objectid(a) ⊻ bitrotate(objectid(b),17)) & UInt(length(e.probemisses)-1))
-        hit = @inbounds e.probemisses[slot]
-        if !isnothing(hit) && hit.epoch == e.probeepoch && hit.a === a && hit.b === b &&
-           hit.depth == k && hit.proofs == proofs
-            return false
-        end
-    end
+    slot = e.speculative ? probemissslot(e,a,b) : 0
+    slot != 0 && probemissed(e,slot,a,b,k,proofs) && return false
+    ok = comparecounted(e,a,b,k,proofs)
+    ok && recordequal!(e,a,b,slot,k,proofs)
+    ok
+end
+
+# Track the conversion depth around one comparison. Only the outermost
+# comparison installs an exception handler: it may retry, and it restores
+# the depth after a failure. Handlers that resume inside a conversion, such
+# as speculative probes, restore the depth they started from.
+function comparecounted(e::ExportEnv,a::Value,b::Value,k::Int,proofs::Bool)::Bool
+    Base.@nospecialize a b
+    e.convdepth == 0 && return guardedcompare(e,a,b,k,proofs)
     e.convdepth += 1
+    ok = comparecore(e,a,b,k,proofs)
+    e.convdepth -= 1
+    ok
+end
+
+function guardedcompare(e::ExportEnv,a::Value,b::Value,k::Int,proofs::Bool)::Bool
+    Base.@nospecialize a b
+    e.convdepth = 1
     try
-        ok = comparecore(e,a,b,k,proofs)
-        if ok && memo
-            ra,rb = equivroot(e,a),equivroot(e,b)
-            ra === rb || (e.equalvalues[ra] = rb)
-        elseif !ok && slot != 0 && e.fuel >= 32 && e.betas > 0
-            @inbounds e.probemisses[slot] = ProbeMiss(a,b,k,e.probeepoch,proofs)
-        end
-        ok
+        comparecore(e,a,b,k,proofs)
+    catch err
+        e.convdepth = 1
+        !e.speculative && e.retryconversion && err isa Verdict && err.code == 2 &&
+            err.message in ("conversion step limit","conversion depth limit","beta reduction limit") || rethrow()
+        retryconversion(e,a,b,k,proofs) || rethrow()
+        true
     finally
-        e.convdepth -= 1
+        e.convdepth = 0
     end
 end
-function equivroot(e,v::Value)
-    Base.@nospecialize v
-    p = get(e.equalvalues,v,v)
-    p === v && return v
-    root = p
-    while true
-        next = get(e.equalvalues,root,root)
-        next === root && break
-        root = next
+
+function probemissslot(e::ExportEnv,a::EquivValue,b::EquivValue)::Int
+    Base.@nospecialize a b
+    1+Int((applicationhash(a) ⊻ bitrotate(applicationhash(b),17)) & UInt(length(e.probemisses)-1))
+end
+
+# Report a recorded miss for the same optional search, or record this one.
+# Recursive re-entry and an attempt interrupted by a resource limit both
+# leave permission to stop the same optional search early.
+function probemissed(e::ExportEnv,slot::Int,a::EquivValue,b::EquivValue,k::Int,proofs::Bool)::Bool
+    Base.@nospecialize a b
+    hit = @inbounds e.probemisses[slot]
+    available = min(e.fuel,e.betas)
+    order = e.probeparametersfirst
+    if !isnothing(hit) && hit.epoch == e.probeepoch && hit.a === a && hit.b === b &&
+       hit.depth == k && hit.proofs == proofs && hit.parametersfirst == order && hit.available >= available
+        return true
     end
-    p === root || (e.equalvalues[v] = root)
+    @inbounds e.probemisses[slot] = ProbeMiss(a,b,k,e.probeepoch,available,proofs,order)
+    false
+end
+
+function recordequal!(e::ExportEnv,a::EquivValue,b::EquivValue,slot::Int,k::Int,proofs::Bool)
+    Base.@nospecialize a b
+    ra,rb = equivroot(a),equivroot(b)
+    if ra !== rb
+        setequivalent!(ra,rb)
+        push!(e.equalvalues,ra)
+    end
+    slot == 0 && return
+    hit = @inbounds e.probemisses[slot]
+    if !isnothing(hit) && hit.a === a && hit.b === b && hit.depth == k && hit.proofs == proofs
+        @inbounds e.probemisses[slot] = nothing
+    end
+    nothing
+end
+
+# Revisit the exhausted pair once while its evaluated values are still available.
+# Each strategy uses a fresh epoch for optional probe misses.
+function retryconversion(e::ExportEnv,a::Value,b::Value,k::Int,proofs::Bool)::Bool
+    Base.@nospecialize a b
+    e.retryconversion = false
+    oldlimit,oldswitch,olddepth = e.probelimit,e.switchfuel,e.convlimit
+    oldorder,oldforward = e.parametersfirst,e.forwardcongruence
+    allowance = 5_000_000
+    try
+        # Try wide congruence briefly, then compare from the final argument.
+        # The last trial uses short probes before unfolding definitions.
+        for (limit,order,forward,steps) in ((max(oldlimit,16384),true,false,192_000),
+                                          (oldlimit,false,false,750_000),
+                                          (min(oldlimit,64),false,true,2_000_000))
+            e.probeepoch += 1
+            e.probelimit = limit
+            e.parametersfirst = order
+            e.forwardcongruence = forward
+            # Keep the first trial within the original recursion bound.
+            e.convlimit = forward ? max(olddepth,4096) : olddepth
+            e.switchfuel = 0
+            e.fuel = e.betas = steps
+            try
+                if comparecore(e,a,b,k,proofs)
+                    # Give the remaining declaration the unused retry budget.
+                    e.fuel += allowance-steps
+                    e.betas += allowance-steps
+                    return true
+                end
+            catch ex
+                e.convdepth = 1
+                ex isa Verdict && ex.code in (1,2) || rethrow()
+            end
+        end
+        false
+    finally
+        e.probelimit,e.switchfuel,e.convlimit = oldlimit,oldswitch,olddepth
+        e.parametersfirst,e.forwardcongruence = oldorder,oldforward
+    end
+end
+
+# Branch on the concrete representation so field access stays static.
+function equivalentof(v::EquivValue)::Union{Nothing,Value}
+    Base.@nospecialize v
+    v isa VApp && return v.equivalent
+    v isa Delayed && return v.equivalent
+    v isa VProj && return v.equivalent
+    (v::VBinder).equivalent
+end
+
+function setequivalent!(v::EquivValue,@nospecialize(root::Union{Nothing,Value}))
+    if v isa VApp
+        v.equivalent = root
+    elseif v isa Delayed
+        v.equivalent = root
+    elseif v isa VProj
+        v.equivalent = root
+    else
+        (v::VBinder).equivalent = root
+    end
+    nothing
+end
+
+function equivroot(v::EquivValue)::EquivValue
+    Base.@nospecialize v
+    p = equivalentof(v)
+    isnothing(p) && return v
+    root = p::EquivValue
+    while true
+        next = equivalentof(root)
+        isnothing(next) && break
+        root = next::EquivValue
+    end
+    p === root || setequivalent!(v,root)
     root
+end
+
+function clearequivalences!(e::ExportEnv)
+    for value in e.equalvalues
+        setequivalent!(value::EquivValue,nothing)
+    end
+    empty!(e.equalvalues)
 end
 @noinline # Stay at a closed definition while its counterpart selects a branch.
 # Stopping at a shared constant avoids normalizing its potentially large body.
-function meetconstant(e,c,v)
+function meetconstant(e::ExportEnv,c::VConst,@nospecialize(v::Value))::Bool
     for _ in 1:24
         v = force(v)
         v isa VConst && return samehead(e,c,v)
@@ -1276,11 +1488,12 @@ function meetconstant(e,c,v)
 end
 # Only inspect saturated constructors known to inhabit Type at every universe
 # substitution. A mismatch in a data field rules out constructor equality.
-function constructorclash(e,a,b,budget)::Bool
+function constructorclash(e::ExportEnv,@nospecialize(a::Value),@nospecialize(b::Value),budget::Int)::Bool
     a === b && return false
     a isa VNat && b isa VNat && return a.value != b.value
     ah,bh = headval(a),headval(b)
-    ah isa VConst && bh isa VConst || return false
+    ah isa VConst || return false
+    bh isa VConst || return false
     left = get(e.datactors,ah.name,nothing)
     isnothing(left) && return false
     (a isa VApp ? a.arity : 0) == left[2] || return false
@@ -1300,7 +1513,7 @@ end
 # A bound operand may already hold a neutral value. Compare its spine with
 # the other expression in place, resolving bound variables in their own scope.
 # A failed or depth-limited probe falls through to ordinary value conversion.
-function sameoperand(e,v::Value,id,s,budget)::Bool
+function sameoperand(e::ExportEnv,v::Value,id,s,budget)::Bool
     Base.@nospecialize v
     if v isa Delayed
         return sameopenexpr(e,v.expr,v.scope,id,s,budget)
@@ -1317,7 +1530,7 @@ function sameoperand(e,v::Value,id,s,budget)::Bool
     end
     false
 end
-function sameopenexpr(e,i,si,j,sj,budget)::Bool
+function sameopenexpr(e::ExportEnv,i,si,j,sj,budget)::Bool
     if i == j && sameclosure(e,i,si,sj,0,budget)
         return true
     end
@@ -1340,8 +1553,8 @@ function sameopenexpr(e,i,si,j,sj,budget)::Bool
 end
 
 # Fully applied inductive families are types with irreducible heads.
-function distinctfamilies(e,a,b,ah,bh)
-    ah isa VConst && bh isa VConst && ah.name != bh.name || return false
+@inline function distinctfamilies(e::ExportEnv,@nospecialize(a::Value),@nospecialize(b::Value),ah::VConst,bh::VConst)
+    ah.name != bh.name || return false
     left = get(e.families,ah.name,nothing)
     isnothing(left) && return false
     right = get(e.families,bh.name,nothing)
@@ -1352,7 +1565,7 @@ end
 
 # Use proof irrelevance before unfolding terms whose heads establish that
 # their values inhabit Prop. The comparison still checks both proof types.
-@inline function knownproofhead(e,@nospecialize(h::Value))
+@inline function knownproofhead(e::ExportEnv,@nospecialize(h::Value))
     if h isa VConst
         return h.name in e.proofheads
     elseif h isa VVar
@@ -1372,7 +1585,7 @@ end
 
 # For a suspended application of a known proof constant, its type can
 # establish equality without materializing the application spine.
-function suspendedproof(e,thunk::Delayed)
+function suspendedproof(e::ExportEnv,thunk::Delayed)
     isnothing(thunk.result) || return false
     node = e.nodes[thunk.expr]
     for _ in 1:16
@@ -1386,7 +1599,7 @@ function suspendedproof(e,thunk::Delayed)
     false
 end
 
-function comparecore(e,a::Value,b::Value,k,proofs)::Bool
+function comparecore(e::ExportEnv,a::Value,b::Value,k::Int,proofs::Bool)::Bool
     Base.@nospecialize a b
     while true
         e.speculative && e.fuel < 32 && return false
@@ -1413,8 +1626,8 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
         a,b = force(a),force(b)
         a === b && return true
         ah,bh = headval(a),headval(b)
-        (e.speculative || e.fuel < e.switchfuel) &&
-            distinctfamilies(e,a,b,ah,bh) && return false
+        ah isa VConst && bh isa VConst && ah.name != bh.name &&
+            (e.speculative || e.fuel < e.switchfuel) && distinctfamilies(e,a,b,ah,bh) && return false
         e.parametersfirst && constructorclash(e,a,b,2) && return false
         e.convdepth > e.convlimit && decline("conversion depth limit")
         if e.parametersfirst && a isa VConst && b isa VApp && e.declarations[a.name].body != 0
@@ -1438,7 +1651,13 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
             if a isa VProj && b isa VProj
                 speculate(projectioneq,e,a,b,k) && return true
             elseif a isa VApp && b isa VApp && a.arity == b.arity
-                speculate(projectedapps,e,a,b,k) && return true
+                # A short outer probe leaves room to reduce the selected
+                # fields directly when comparing their sources is expensive.
+                if e.speculative
+                    projectedapps(e,a,b,k) && return true
+                elseif runprobe(projectedapps,e,min(e.probelimit,512),a,b,k)
+                    return true
+                end
             end
         end
         if a isa VProj
@@ -1494,12 +1713,32 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
                 # argument before comparing the parameters that determine it.
                 # Speculative probes have their own, much smaller fuel budget.
                 mask = proofs && ah isa VConst ? e.proofargs[ah.name] : UInt64(0)
+                if ah isa VConst
+                    ctor = get(e.datactors,ah.name,nothing)
+                    if !isnothing(ctor) && a.arity == ctor[2] <= 64
+                        # Compare saturated data constructors in parameter order.
+                        return sameargs(e,a,b,k,mask)
+                    end
+                end
                 decl = ah isa VConst ? e.declarations[ah.name] : nothing
+                if !isnothing(decl) && !e.forwardcongruence
+                    projection = decl.projection
+                    if !isnothing(projection) && projection.count < a.arity <= 32
+                        left = spinearg(a,projection.argument)
+                        right = spinearg(b,projection.argument)
+                        # Comparing the selected functions can discard most of
+                        # the fields of two different structure instances.
+                        if !fastsame(e,left,right,4)
+                            a,b = delta(e,a),delta(e,b)
+                            continue
+                        end
+                    end
+                end
                 if !isnothing(decl) && !iszero(decl.unusedargs) && a.arity >= decl.lambdas
-                    speculate(sameargs,e,a,b,k,decl.unusedargs) && return true
+                    probecongruence(e,a,b,k,decl.unusedargs) && return true
                 end
                 if (parametersfirst(e) || e.forwardcongruence) && !isnothing(decl) && decl.body != 0
-                    speculate(sameargs,e,a,b,k,mask) && return true
+                    probecongruence(e,a,b,k,mask) && return true
                 elseif e.forwardcongruence && sameargs(e,a,b,k,mask)
                     return true
                 else
@@ -1634,7 +1873,7 @@ function comparecore(e,a::Value,b::Value,k,proofs)::Bool
     end
     false
 end
-function neutraltype(e,v::Value)::Union{Nothing,Value}
+function neutraltype(e::ExportEnv,v::Value)::Union{Nothing,Value}
     Base.@nospecialize v
     cache = e.valuedomains
     if !isnothing(cache) && v isa Union{VApp,VProj,Delayed,VConst}
@@ -1647,7 +1886,7 @@ function neutraltype(e,v::Value)::Union{Nothing,Value}
     inferneutraltype(e,v)
 end
 
-function inferneutraltype(e,v::Value)::Union{Nothing,Value}
+function inferneutraltype(e::ExportEnv,v::Value)::Union{Nothing,Value}
     Base.@nospecialize v
     v isa Delayed && return infer(e,v.expr,v.scope,false)
     v isa VVar && return v.ty
@@ -1677,7 +1916,7 @@ end
 # A lambda nested inside an application can start another bidirectional
 # check. Bound the native stack while keeping all body obligations inside
 # the current declaration. Expression references always point backwards.
-function checkdeepbody(e,id,s,ty)
+function checkdeepbody(e::ExportEnv,id,s::Scope,@nospecialize(ty::Value))
     item = BodyCheck(id,s,ty)
     todo = e.pendingchecks
     if !isnothing(todo)
@@ -1696,7 +1935,7 @@ function checkdeepbody(e,id,s,ty)
     end
 end
 
-function checkterm(e,id,s,ty::Value)
+function checkterm(e::ExportEnv,id,s,ty::Value)
     Base.@nospecialize ty
     n = e.nodes[id]
     if n.tag == Lam && ty isa VBinder && ty.pi
@@ -1751,7 +1990,7 @@ function checkterm(e,id,s,ty::Value)
 end
 # A predicate has a telescope ending in Sort 0. Record only syntactically
 # definite proof positions; aliases and universe-dependent cases use conversion.
-function predicatearity(e,id)
+function predicatearity(e::ExportEnv,id)
     arity = 0
     n = e.nodes[id]
     while n.tag == Pi
@@ -1763,7 +2002,7 @@ end
 # Identify the arguments unused by the body and by the domains of all
 # retained arguments. The domain closure lets congruence compare retained
 # arguments at the same dependent types even when a skipped argument differs.
-function irrelevantargs(e,body)
+function irrelevantargs(e::ExportEnv,body)
     body == 0 && return (UInt64(0),UInt8(0))
     n = e.nodes[body]
     n.tag == Lam || return (UInt64(0),UInt8(0))
@@ -1784,7 +2023,7 @@ function irrelevantargs(e,body)
     ((typemax(UInt64) >> (64-count)) & ~used,UInt8(count))
 end
 
-function proofdomain(e,id,locals)
+function proofdomain(e::ExportEnv,id,locals)
     n = e.nodes[id]
     if n.tag == Pi
         push!(locals,predicatearity(e,n.a))
@@ -1807,7 +2046,7 @@ function proofdomain(e,id,locals)
     end
     n.tag == Bound && n.a < length(locals) && locals[end-n.a] == arity
 end
-function recordtelescope!(e,id)
+function recordtelescope!(e::ExportEnv,id)
     d = e.declarations[id]
     # A checked two-argument identity such as autoParam leaves the type
     # unchanged. Recognize its actual body before recording proof positions.
@@ -1836,7 +2075,7 @@ function recordtelescope!(e,id)
     e.proofargs[id] = mask
 end
 
-function checkdecl!(e,kind,data,checkbody=true)
+function checkdecl!(e::ExportEnv,kind,data,checkbody=true)
     # Omega and other reflection proofs can contain tens of thousands of
     # checked nodes. Give large declaration blocks a proportional budget.
     newnodes = length(e.nodes)-e.previousnodes
@@ -1851,7 +2090,12 @@ function checkdecl!(e,kind,data,checkbody=true)
         e.openvalues = CaptureCache(max(length(previous.keys),32768))
     end
     try
-        verifydecl!(e,kind,data,firstbudget,checkbody)
+        e.retryconversion = kind == "thm"
+        try
+            verifydecl!(e,kind,data,firstbudget,checkbody)
+        finally
+            e.retryconversion = false
+        end
     catch err
         # A reducible applied constant can be compared by congruence or by
         # unfolding. Retry the ordinary declaration from fresh conversion caches
@@ -1874,14 +2118,18 @@ function checkdecl!(e,kind,data,checkbody=true)
             # Short probes favor unfolding. Long probes can establish
             # congruence without expanding large dependent arguments.
             wideprobe = max(previouslimit,16384)
+            # Try forward congruence before replaying the longer strategies.
+            # The bounded trial can leave the original retry order in charge.
+            forwardtrial = 5_000_000
             for (limit,order,forward,steps) in (
                 (shortprobe,true,false,1_500_000),
                 (wideprobe,true,false,750_000),
                 (previouslimit,true,false,750_000),
                 (shortprobe,false,false,1_500_000),
+                (shortprobe,false,true,forwardtrial),
+                (shortprobe,true,false,retrybudget),
                 (previouslimit,false,false,budget),
                 (previouslimit,true,false,retrybudget),
-                (shortprobe,true,false,retrybudget),
                 (wideprobe,true,false,retrybudget),
                 (shortprobe,false,false,min(4*budget,80_000_000)),
                 (shortprobe,false,true,min(8*budget,80_000_000)),
@@ -1897,9 +2145,13 @@ function checkdecl!(e,kind,data,checkbody=true)
                 try
                     return verifydecl!(e,kind,data,steps,checkbody)
                 catch retryerr
-                    retryerr isa Verdict && retryerr.code == 2 &&
-                        retryerr.message in ("conversion step limit","conversion depth limit","beta reduction limit") &&
-                        !forward || rethrow()
+                    if forward && steps == forwardtrial
+                        retryerr isa Verdict && retryerr.code in (1,2) || rethrow()
+                    else
+                        retryerr isa Verdict && retryerr.code == 2 &&
+                            retryerr.message in ("conversion step limit","conversion depth limit","beta reduction limit") &&
+                            !forward || rethrow()
+                    end
                     if retryerr.message == "conversion depth limit"
                         e.convlimit = max(e.convlimit,4096)
                     end
@@ -1922,42 +2174,42 @@ function clearslots!(table,slots)
     end
     empty!(slots)
 end
-function clearapplications!(e)
+function clearapplications!(e::ExportEnv)
     for i in e.appslots
         @inbounds e.apphashes[i] = 0
         @inbounds e.applications[i] = nothing
     end
     empty!(e.appslots)
 end
-function resetgroupcache!(e)
+function resetgroupcache!(e::ExportEnv)
     fill!(e.probemisses,nothing)
+    fill!(e.congruencemisses,nothing)
     clearslots!(e.freshbindings,e.freshslots)
     empty!(e.delayed)
-    empty!(e.equalvalues)
-    isnothing(e.valuedomains) || empty!(e.valuedomains)
+    clearequivalences!(e)
+    domains = e.valuedomains
+    isnothing(domains) || empty!(domains)
     clearapplications!(e)
     clearcaptures!(e.openvalues)
     clearcaptures!(e.openthunks)
     clearcaptures!(e.opentypes)
 end
-function trimcache!(e)
-    length(e.delayed) > 4096 && empty!(e.delayed)
-    length(e.equalvalues) > length(e.equalvalues.keys) ÷ 2 && empty!(e.equalvalues)
+function trimcache!(e::ExportEnv)
+    length(e.equalvalues) > 65536 && clearequivalences!(e)
     cache = e.valuedomains
     !isnothing(cache) && length(cache) > length(cache.keys) ÷ 2 && empty!(cache)
     length(e.appslots) > length(e.applications) ÷ 2 && clearapplications!(e)
     length(e.freshslots) > length(e.freshbindings) ÷ 2 && clearslots!(e.freshbindings,e.freshslots)
-    for cache in (e.openvalues,e.openthunks,e.opentypes)
-        length(cache.slots) > length(cache.keys) ÷ 2 && clearcaptures!(cache)
-    end
 end
-function verifydecl!(e,kind,data,budget,checkbody=true)
+function verifydecl!(e::ExportEnv,kind,data,budget,checkbody=true)
+    # A failed earlier attempt may leave its conversion frames counted.
+    e.convdepth = 0
     e.probeepoch += 1
     # Closed terms are keyed by expression and universe substitution. Ordinary
     # declarations extend the environment without changing existing meanings.
     # Inductive and quotient groups install reduction rules during checking.
     installs_rules = kind in ("inductive","quot")
-    if installs_rules || e.parametersfirst || length(e.evaluations)+length(e.checkedtypes) > 8192
+    if installs_rules || e.parametersfirst
         empty!(e.evaluations)
         empty!(e.checkedtypes)
     end
@@ -1969,7 +2221,7 @@ function verifydecl!(e,kind,data,budget,checkbody=true)
     else
         trimcache!(e)
     end
-    e.switchfuel = budget - 25_000
+    e.switchfuel = budget
     e.fuel = budget
     e.betas = budget
     if installs_rules

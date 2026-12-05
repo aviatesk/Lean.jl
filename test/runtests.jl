@@ -54,6 +54,28 @@ end
     end
 end
 
+@testset "compact application records in input blocks" begin
+    prefix = """{"ie":0,"sort":0}""" * "\n"
+    row = """{"app":{"arg":0,"fn":0},"ie":1}"""
+    function readrows(rows)
+        K.readexport((args...) -> nothing,IOBuffer(HEADER * "\n" * rows))
+    end
+    crossesblock = " "^(2^20-ncodeunits(prefix)-8) * prefix * row * "\n"
+    for rows in (prefix * row * "\n",prefix * row,prefix * row * "\r\n",crossesblock)
+        @test readrows(rows).nodes[2] === K.Node(K.App,1,1)
+    end
+    @test verdict(HEADER * "\n" * prefix * row * "junk\n") == 1
+    sparse = """{"ie":12000000,"sort":0}"""
+    wide = """{"app":{"arg":12000000,"fn":12000000},"ie":123456789}"""
+    @test readrows(sparse * "\n" * wide * "\n").nodes[2] === K.Node(K.App,1,1)
+    for (decimal,value) in (("12345678",12345678),("987654321",987654321),
+                            ("2147483646",2147483646),("2147483647",-1),
+                            ("1234567:",1234567),("012345678",-1))
+        cursor = K.Cursor(decimal * ",",1)
+        @test K.compactindex!(cursor) == value
+    end
+end
+
 @testset "universes" begin
     u = K.Universes()
     a = K.universe!(u,K.LParam,2)
@@ -520,28 +542,27 @@ end
     @test env.nodes[6].b == env.nodes[1].b
 end
 
-@testset "closed values with colliding expression and substitution IDs" begin
+@testset "closed cache collisions preserve the complete key" begin
     @test_throws ArgumentError K.ClosedValues(0)
-    cache = K.ClosedValues(4)
-    expected = Dict{Tuple{Int32,Int32},K.Value}()
-    for round in 1:2
-        for i in 1:20, sub in 1:3
-            key = (Int32(4i+1),Int32(sub))
-            val = K.VVar(i,K.VSort(K.ZERO))
-            cache[key] = val
-            expected[key] = val
-        end
-        @test length(cache) == length(expected)
-        @test all(get(cache,key,nothing) === val for (key,val) in expected)
-        @test isnothing(get(cache,(Int32(85),Int32(1)),nothing))
-    end
-    empty!(cache)
-    @test length(cache) == 0
-    @test all(isnothing(get(cache,key,nothing)) for key in keys(expected))
-    key = (Int32(5),Int32(3))
-    cache[key] = expected[key]
-    @test get(cache,key,nothing) === expected[key]
+    cache = K.ClosedValues(1)
+    first = (Int32(5),Int32(1))
+    otherexpr = (Int32(9),Int32(1))
+    othersub = (Int32(9),Int32(2))
+    a,b,c = (K.VVar(i,K.VSort(K.ZERO)) for i in 1:3)
+
+    cache[first] = a
+    @test get(cache,first,nothing) === a
+    cache[otherexpr] = b
+    @test isnothing(get(cache,first,nothing))
+    @test get(cache,otherexpr,nothing) === b
+    cache[othersub] = c
+    @test isnothing(get(cache,otherexpr,nothing))
+    @test get(cache,othersub,nothing) === c
     @test length(cache) == 1
+
+    empty!(cache)
+    @test isempty(cache)
+    @test isnothing(get(cache,othersub,nothing))
 end
 
 @testset "closed Pi under two universe substitutions" begin
@@ -681,13 +702,14 @@ end
     ty = K.VSort(K.ZERO)
     f = K.VVar(0,ty)
     a,b = K.VApp(f,K.VNat(1)),K.VApp(f,K.VNat(1))
-    function checkhit(speculative,epoch,depth,proofs)
+    function checkhit(speculative,epoch,depth,proofs; parametersfirst=false,fuel=1000)
         e = K.ExportEnv()
-        e.fuel = e.betas = 1000
+        e.fuel = e.betas = fuel
         e.speculative = speculative
         e.probeepoch = epoch
-        slot = 1+Int((objectid(a) ⊻ bitrotate(objectid(b),17)) & UInt(length(e.probemisses)-1))
-        e.probemisses[slot] = K.ProbeMiss(a,b,1,UInt64(7),true)
+        e.probeparametersfirst = parametersfirst
+        slot = 1+Int((K.applicationhash(a) ⊻ bitrotate(K.applicationhash(b),17)) & UInt(length(e.probemisses)-1))
+        e.probemisses[slot] = K.ProbeMiss(a,b,1,UInt64(7),1000,true,false)
         K.compareval(e,a,b,depth;proofs)
     end
     @test !checkhit(true,7,1,true)
@@ -695,6 +717,8 @@ end
     @test checkhit(true,8,1,true)
     @test checkhit(true,7,2,true)
     @test checkhit(true,7,1,false)
+    @test checkhit(true,7,1,true; parametersfirst=true)
+    @test checkhit(true,7,1,true; fuel=1001)
 end
 
 @testset "partially unfolded natural addition" begin
@@ -827,26 +851,28 @@ end
         e.delayed[(Int32(i),Int32(1))] = x
     end
     K.trimcache!(e)
-    @test isempty(e.delayed)
+    @test get(e.delayed,(Int32(4097),Int32(1)),nothing) === x
     @test K.applyval(e,x,x) === f
     K.resetgroupcache!(e)
+    @test isempty(e.delayed)
     @test K.applyval(e,x,x) !== f
     @test isempty(e.openvalues.slots)
 end
 
-@testset "equivalence cache collisions and resets" begin
-    e = K.ExportEnv(equalvalues=K.ValueParents(1))
-    dom = K.VSort(K.ZERO)
-    a,b,c = (K.VVar(i,dom) for i in 1:3)
-    e.equalvalues[a] = b
-    @test K.equivroot(e,a) === b
-    e.equalvalues[c] = b
-    @test K.equivroot(e,a) === a
-    @test K.equivroot(e,c) === b
-    @test length(e.equalvalues) == 1
+@testset "equivalence links are cleared between rule installations" begin
+    e = K.ExportEnv()
+    z = K.VSort(K.ZERO)
+    f = K.VVar(0,z)
+    a = K.VApp(f,K.VNat(1))
+    b = K.VApp(f,K.VNat(1))
+    c = K.VApp(f,K.VNat(1))
+    @test K.compareval(e,a,b,1)
+    @test K.compareval(e,b,c,1)
+    @test K.equivroot(a) === c
     K.resetgroupcache!(e)
-    @test K.equivroot(e,c) === c
-    @test isempty(e.equalvalues.slots)
+    @test K.equivroot(a) === a
+    @test K.equivroot(b) === b
+    @test isempty(e.equalvalues)
 end
 
 @testset "application cache fingerprint collisions" begin
@@ -1087,6 +1113,17 @@ end
     @test !e.parametersfirst && !e.speculative && !e.probeparametersfirst
 end
 
+@testset "failed congruence respects the argument mask" begin
+    e = K.ExportEnv()
+    e.fuel = e.betas = 10000
+    f = K.VVar(0, K.VSort(K.ZERO))
+    left = K.VApp(f, K.VNat(0))
+    right = K.VApp(f, K.VNat(1))
+    @test !K.probecongruence(e, left, right, 1, UInt64(0))
+    @test !K.probecongruence(e, left, right, 1, UInt64(0))
+    @test K.probecongruence(e, left, right, 1, UInt64(1))
+end
+
 @testset "parameter-first congruence checks proof dependencies" begin
     e = K.ExportEnv()
     e.fuel = e.betas = 1000
@@ -1211,7 +1248,7 @@ end
 end
 
 @testset "proof applications can be compared without forcing" begin
-    e = K.ExportEnv(valuedomains=K.ValueParents())
+    e = K.ExportEnv(valuedomains=K.ValueTypes())
     e.fuel = e.betas = 10000
     nolevels = Int32[]
     scope = K.Scope(nothing,nolevels,nolevels)
@@ -1243,4 +1280,47 @@ end
     K.addnode!(e,4,K.Node(K.Lam,1,4))
     K.addnode!(e,5,K.Node(K.Lam,1,5))
     @test K.irrelevantargs(e,6) == (UInt64(0b010),UInt8(3))
+end
+
+@testset "projection comparison reuses the selected constructor fields" begin
+    e = K.ExportEnv()
+    ctor = Int32(2)
+    family = Int32(3)
+    e.declarations[ctor] = K.Declaration(Int32[],Int32(0),Int32(0))
+    e.structures[family] = K.StructInfo(ctor,0,2,false,false)
+    head = K.VConst(ctor,K.NOLEVELS)
+    project(x,y) = K.VProj(family,0,K.VApp(K.VApp(head,K.VNat(x)),K.VNat(y)))
+    left,right,different = project(4,2),project(4,3),project(5,2)
+    e.fuel = e.betas = 10_000
+    @test K.projectioneq(e,left,right,0)
+    @test left.normal === K.VNat(4)
+    @test right.normal === K.VNat(4)
+    @test !K.projectioneq(e,left,different,0)
+end
+
+@testset "bounded conversion retrial" begin
+    e = K.ExportEnv()
+    K.addnode!(e,0,K.Node(K.SortTerm,K.ZERO))
+    id = Int32(2)
+    e.declarations[id] = K.Declaration(Int32[],Int32(0),Int32(1))
+    alias = K.VConst(id,Int32[])
+    prop = K.VSort(K.ZERO)
+    type = K.VSort(K.universe!(e.universes,K.LSucc,K.ZERO))
+
+    e.fuel = 0
+    @test_throws K.Verdict K.compareval(e,alias,prop,0;proofs=false)
+
+    e.retryconversion = true
+    previous = (e.probelimit,e.switchfuel,e.convlimit,e.parametersfirst,e.forwardcongruence)
+    @test K.compareval(e,alias,prop,0;proofs=false)
+    @test !e.retryconversion
+    @test (e.probelimit,e.switchfuel,e.convlimit,e.parametersfirst,e.forwardcongruence) == previous
+    @test e.convdepth == 0
+
+    e.fuel = 0
+    e.retryconversion = true
+    @test_throws K.Verdict K.compareval(e,alias,type,0;proofs=false)
+    @test !e.retryconversion
+    @test (e.probelimit,e.switchfuel,e.convlimit,e.parametersfirst,e.forwardcongruence) == previous
+    @test e.convdepth == 0
 end

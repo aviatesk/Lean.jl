@@ -11,14 +11,16 @@ function spine(@nospecialize(v::Value))
     v,args
 end
 
-function spinearg(v,i)
-    v isa VApp && 1 <= i <= v.arity || reject("constructor field missing")
-    for _ in 1:v.arity-i
-        v = (v::VApp).fn
+function spinearg(@nospecialize(v::Value),i::Integer)::Value
+    v isa VApp || reject("constructor field missing")
+    cell = v
+    1 <= i <= cell.arity || reject("constructor field missing")
+    for _ in 1:cell.arity-i
+        cell = cell.fn::VApp
     end
-    (v::VApp).arg
+    cell.arg
 end
-function applied(e, @nospecialize(head::Value), args)
+function applied(e::ExportEnv, @nospecialize(head::Value), args)
     for arg in args
         head = applyval(e,head,arg)
     end
@@ -28,7 +30,7 @@ fresh!(counter,ty) = VVar((counter[] -= 1),ty)
 
 # Generated recursors and computation rules must agree even at proof-valued
 # positions. Ordinary type conversion would erase precisely those differences.
-function rigid(e,a::Value,b::Value,k=0)::Bool
+function rigid(e::ExportEnv,a::Value,b::Value,k=0)::Bool
     Base.@nospecialize a b
     a,b = force(a),force(b)
     a === b && return true
@@ -40,7 +42,7 @@ function rigid(e,a::Value,b::Value,k=0)::Bool
     isnothing(a1) && isnothing(b1) && return false
     rigid(e,isnothing(a1) ? a : a1,isnothing(b1) ? b : b1,k)
 end
-function rigidshape(e,a::Value,b::Value,k)::Bool
+function rigidshape(e::ExportEnv,a::Value,b::Value,k)::Bool
     Base.@nospecialize a b
     if a isa VConst && b isa VConst
         return a.name == b.name && length(a.levels) == length(b.levels) &&
@@ -60,7 +62,7 @@ function rigidshape(e,a::Value,b::Value,k)::Bool
     end
     false
 end
-function mentions(e,v,id,k=0)::Bool
+function mentions(e::ExportEnv,@nospecialize(v::Value),id,k=0)::Bool
     v = force(v)
     v isa VConst && return v.name == id
     v isa VApp && return mentions(e,v.fn,id,k) || mentions(e,v.arg,id,k)
@@ -71,17 +73,20 @@ function mentions(e,v,id,k=0)::Bool
     false
 end
 
-function fieldbinder(e,ty)::VBinder
+function fieldbinder(e::ExportEnv,@nospecialize(ty::Value))::VBinder
     ty isa VBinder && ty.pi && return ty
     ty = whnf(e,ty)
-    ty isa VBinder && ty.pi || reject("expected constructor telescope")
+    ty isa VBinder || reject("expected constructor telescope")
+    ty.pi || reject("expected constructor telescope")
     ty
 end
 
-function projectiontype(e,id,index,source,ty)
+function projectiontype(e::ExportEnv,id::Int32,index::Integer,
+                        @nospecialize(source::Value),@nospecialize(ty::Value))::Value
     ty = whnf(e,ty)
     head = headval(ty)
-    head isa VConst && head.name == id || reject("projection source type mismatch")
+    head isa VConst || reject("projection source type mismatch")
+    head.name == id || reject("projection source type mismatch")
     st = get(e.structures,id,nothing)
     isnothing(st) && reject("projection from non-structure")
     index < st.nfields || reject("projection index out of bounds")
@@ -115,7 +120,7 @@ function projectiontype(e,id,index,source,ty)
     error("unreachable field index")
 end
 
-function usesbound(e,id,idx)::Bool
+function usesbound(e::ExportEnv,id,idx)::Bool
     todo = Tuple{Int32,Int}[(id,idx)]
     seen = Set{Tuple{Int32,Int}}()
     while !isempty(todo)
@@ -140,7 +145,7 @@ function usesbound(e,id,idx)::Bool
     end
     false
 end
-function valuesort(e,v::Value)::Int32
+function valuesort(e::ExportEnv,v::Value)::Int32
     Base.@nospecialize v
     v = force(v)
     if v isa VSort
@@ -156,23 +161,24 @@ function valuesort(e,v::Value)::Int32
     t isa VSort || reject("expected field type")
     t.level
 end
-function peel(e,v,x; pi=true)
+function peel(e::ExportEnv,v,x; pi=true)
     v isa VBinder && v.pi == pi && rigid(e,v.dom,x.ty) ||
         reject("generated telescope domain mismatch")
     enter(e,v,x)
 end
-function telescope(e,v,n,counter)
+function telescope(e::ExportEnv,v,n,counter)
     xs = VVar[]
     for _ in 1:n
         v isa VBinder || (v = whnf(e,v))
-        v isa VBinder && v.pi || reject("inductive telescope is too short")
+        v isa VBinder || reject("inductive telescope is too short")
+        v.pi || reject("inductive telescope is too short")
         x = fresh!(counter,v.dom)
         push!(xs,x)
         v = enter(e,v,x)
     end
     xs, v
 end
-function familyindices(e,result,family,params,ni)
+function familyindices(e::ExportEnv,result,family,params,ni)
     head,args = spine(result)
     rigid(e,head,family) && length(args) == length(params)+ni ||
         reject("wrong inductive family or index count")
@@ -181,13 +187,13 @@ function familyindices(e,result,family,params,ni)
     any(x->mentions(e,x,family.name),indices) && reject("inductive occurrence in index")
     indices
 end
-function openparams(e, ty, params)
+function openparams(e::ExportEnv, ty, params)
     for x in params
         ty = peel(e,ty,x)
     end
     ty
 end
-function inddecl(e,d)
+function inddecl(e::ExportEnv,d)
     d["isUnsafe"] === false || decline("unsafe inductive declaration")
     id = name(e,d["name"])
     id != 1 && !haskey(e.declarations,id) || reject("duplicate declaration")
@@ -196,7 +202,7 @@ function inddecl(e,d)
     us = Int32[universe!(e.universes,LParam,p) for p in ps]
     id, Declaration(ps,term(e,d["type"]),0), Scope(nothing,ps,us)
 end
-function inductive!(e,d)
+function inductive!(e::ExportEnv,d)
     length(d["types"]) == 1 || return inductivegroup!(e,d)
     t = only(d["types"])
     t["numNested"] == 0 || return inductivegroup!(e,d)
@@ -249,7 +255,8 @@ function inductive!(e,d)
                     target = whnf(e,enter(e,target,y))
                 end
                 hd = headval(target)
-                hd isa VConst && hd.name == id || decline("nested recursive field")
+                hd isa VConst || decline("nested recursive field")
+                hd.name == id || decline("nested recursive field")
                 reflexive |= !isempty(binders)
                 push!(recursive,(x,binders,familyindices(e,target,family,params,ni)))
             end
@@ -281,7 +288,8 @@ function inductive!(e,d)
     end
     sortof(e,rd.ty,rs)
     cursor = openparams(e,evaluate(e,rd.ty,rs),params)
-    cursor isa VBinder && cursor.pi || reject("missing motive")
+    cursor isa VBinder || reject("missing motive")
+    cursor.pi || reject("missing motive")
     motive = fresh!(fresh,cursor.dom)
     familyAt = applied(e,applied(e,family,params),indices)
     major = fresh!(fresh,familyAt)
@@ -290,12 +298,14 @@ function inductive!(e,d)
     cursor = enter(e,cursor,motive)
     minors = VVar[]
     for (cid,_,fields,out,recursive) in ctorinfo
-        cursor isa VBinder && cursor.pi || reject("missing minor premise")
+        cursor isa VBinder || reject("missing minor premise")
+        cursor.pi || reject("missing minor premise")
         minor = fresh!(fresh,cursor.dom)
         push!(minors,minor)
         m = openparams(e,minor.ty,fields)
         for (x,binders,args) in recursive
-            m isa VBinder && m.pi || reject("missing induction hypothesis")
+            m isa VBinder || reject("missing induction hypothesis")
+            m.pi || reject("missing induction hypothesis")
             ih = fresh!(fresh,m.dom)
             target = openparams(e,m.dom,binders)
             rigid(e,target,applyval(e,applied(e,motive,args),applied(e,x,binders))) ||
@@ -317,7 +327,8 @@ function inductive!(e,d)
     for rule in r["rules"]
         cid = name(e,rule["ctor"])
         i = findfirst(==(cid),ctorids)
-        (isnothing(i) || haskey(rules,cid)) && reject("invalid computation rule constructor")
+        isnothing(i) && reject("invalid computation rule constructor")
+        haskey(rules,cid) && reject("invalid computation rule constructor")
         _,_,fields,_,recursive = ctorinfo[i]
         rule["nfields"] == length(fields) || reject("incorrect rule field count")
         rhs = term(e,rule["rhs"])
@@ -350,7 +361,7 @@ function inductive!(e,d)
         rules[cid] = ComputationRule(length(fields),rhs,np,np+1+i,direct)
     end
     e.recursors[rid] = RecInfo(np,1,ni,nctors,isk,rules)
-    e.families[id] = (np,ni,ctorids)
+    e.families[id] = (Int(np),Int(ni),ctorids)
     one = universe!(e.universes,LSucc,ZERO)
     if ueq(e.universes,universe!(e.universes,LMax,terminal.level,one),terminal.level)
         for (i,cid) in enumerate(ctorids)
@@ -374,7 +385,7 @@ function inductive!(e,d)
     end
 end
 
-function iotastep(e,v,majorView=whnf(e,v.arg))
+function iotastep(e::ExportEnv,v::VApp,@nospecialize(majorView::Value)=whnf(e,v.arg))::Union{Nothing,Value}
     head = v.head
     head isa VConst || return nothing
     r = get(e.recursors,head.name,nothing)

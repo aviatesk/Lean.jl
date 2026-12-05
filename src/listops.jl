@@ -1,52 +1,62 @@
 # The same right-hand side is evaluated on generic variables for certification
 # and on actual constructor fields during reduction.
-function listrhs(e,r,v,l,outlevels)
-    empty = l.head.name == r.nil
+function listrhs(e::ExportEnv,r::ListRule,v::VApp,l::VApp,outlevels)::Value
+    lname = (l.head::VConst).name
+    empty = lname == r.nil
+    vfn = v.fn::VApp
     if r.op === :foldr
-        empty && return v.fn.arg
-        fn = v.fn.fn.arg
-        return applyval(e,applyval(e,fn,l.fn.arg),applyval(e,v.fn,l.arg))
+        empty && return vfn.arg
+        fn = (vfn.fn::VApp).arg
+        return applyval(e,applyval(e,fn,(l.fn::VApp).arg),applyval(e,vfn,l.arg))
     end
-    result = applyval(e,VConst(l.head.name,outlevels),v.fn.fn.arg)
+    result = applyval(e,VConst(lname,outlevels),(vfn.fn::VApp).arg)
     empty && return result
-    hd = applyval(e,v.fn.arg,l.fn.arg)
+    hd = applyval(e,vfn.arg,(l.fn::VApp).arg)
     tl = applyval(e,v.fn,l.arg)
     applyval(e,applyval(e,result,hd),tl)
 end
 
-function listconstructor(r,l,u)
-    l isa VApp && l.head isa VConst || return false
-    h = l.head
+function listconstructor(r,@nospecialize(l::Value),u)::Bool
+    l isa VApp || return false
+    l.head isa VConst || return false
+    h = l.head::VConst
     length(h.levels) == 1 && only(h.levels) == u &&
         (h.name == r.nil && l.arity == 1 || h.name == r.cons && l.arity == 3)
 end
 
-function knownlist(e,r,arg,u,strict)
+function knownlist(e::ExportEnv,r,@nospecialize(arg::Value),u,strict::Bool)::Union{Nothing,VApp}
     v = force(arg)
-    listconstructor(r,v,u) && return v
+    listconstructor(r,v,u) && return v::VApp
     strict && e.whnfdepth < 32 || return nothing
     v = whnf(e,v)
-    listconstructor(r,v,u) ? v : nothing
+    listconstructor(r,v,u) ? v::VApp : nothing
 end
 
-function liststep(e,r,v,h,strict=false)::Union{Nothing,Value}
+function liststep(e::ExportEnv,r::ListRule,v::VApp,h::VConst,strict::Bool=false)::Union{Nothing,Value}
     l = knownlist(e,r,v.arg,h.levels[1],strict)
     isnothing(l) && return nothing
-    ls = r.op === :foldr || h.levels[1] == h.levels[2] ? l.head.levels : Int32[h.levels[2]]
+    ls = r.op === :foldr || h.levels[1] == h.levels[2] ? (l.head::VConst).levels : Int32[h.levels[2]]
     listrhs(e,r,v,l,ls)
 end
 
-function ziprhs(e,r,v,x,y,zlevels,xc,yc)
-    prefix = v.fn.fn
-    resulttype = prefix.fn.arg
+# The n-th function prefix of a checked application spine.
+function spineprefix(v::VApp,n::Int)::VApp
+    for _ in 1:n
+        v = v.fn::VApp
+    end
+    v
+end
+function ziprhs(e::ExportEnv,r::ZipRule,v::VApp,x::VApp,y::VApp,zlevels,xc::Bool,yc::Bool)::Value
+    prefix = spineprefix(v,2)
+    resulttype = spineprefix(prefix,1).arg
     ctor = VConst(xc || yc ? r.cons : r.nil,zlevels)
     out = applyval(e,ctor,resulttype)
     xc || yc || return out
-    a,b = prefix.fn.fn.fn.arg,prefix.fn.fn.arg
-    first = applyval(e,VConst(xc ? r.some : r.none,x.head.levels),a)
-    second = applyval(e,VConst(yc ? r.some : r.none,y.head.levels),b)
-    xc && (first = applyval(e,first,x.fn.arg))
-    yc && (second = applyval(e,second,y.fn.arg))
+    a,b = spineprefix(prefix,3).arg,spineprefix(prefix,2).arg
+    first = applyval(e,VConst(xc ? r.some : r.none,(x.head::VConst).levels),a)
+    second = applyval(e,VConst(yc ? r.some : r.none,(y.head::VConst).levels),b)
+    xc && (first = applyval(e,first,spineprefix(x,1).arg))
+    yc && (second = applyval(e,second,spineprefix(y,1).arg))
     hd = applyval(e,applyval(e,prefix.arg,first),second)
     tl = applyval(e,applyval(e,prefix,xc ? x.arg : x),yc ? y.arg : y)
     applyval(e,applyval(e,out,hd),tl)
@@ -54,39 +64,41 @@ end
 
 casebit(xc,yc) = UInt8(1) << (2*Int(xc) + Int(yc))
 
-function zipstep(e,r,v,h,strict=false)::Union{Nothing,Value}
-    x = knownlist(e,r,v.fn.arg,h.levels[1],strict)
+function zipstep(e::ExportEnv,r::ZipRule,v::VApp,h::VConst,strict::Bool=false)::Union{Nothing,Value}
+    x = knownlist(e,r,spineprefix(v,1).arg,h.levels[1],strict)
     isnothing(x) && return nothing
     y = knownlist(e,r,v.arg,h.levels[2],strict)
     isnothing(y) && return nothing
-    xc,yc = x.head.name == r.cons,y.head.name == r.cons
+    xh,yh = x.head::VConst,y.head::VConst
+    xc,yc = xh.name == r.cons,yh.name == r.cons
     iszero(r.cases & casebit(xc,yc)) && return nothing
     w = h.levels[3]
-    ls = w == h.levels[1] ? x.head.levels : w == h.levels[2] ? y.head.levels : Int32[w]
+    ls = w == h.levels[1] ? xh.levels : w == h.levels[2] ? yh.levels : Int32[w]
     ziprhs(e,r,v,x,y,ls,xc,yc)
 end
 
 # A name selects a candidate. Check the polymorphic telescope, constructor
 # types and conversion on fresh variables before publishing any equation.
-function unaryctors(e,id)
+function unaryctors(e::ExportEnv,id)
     fam = get(e.families,id,nothing)
-    !isnothing(fam) && fam[1] == 1 && fam[2] == 0 && length(fam[3]) == 2 || return nothing
+    isnothing(fam) && return nothing
+    fam[1] == 1 && fam[2] == 0 && length(fam[3]) == 2 || return nothing
     all(length(e.declarations[c].params) == 1 for c in (id,fam[3]...)) || return nothing
     fam[3]
 end
 
-function decltype(e,id,levels)
+function decltype(e::ExportEnv,id,levels)
     d = e.declarations[id]
     evaluate(e,d.ty,Scope(nothing,d.params,levels))
 end
 
-function listctortypes(e,ctors,levels,a,x,xs)
+function listctortypes(e::ExportEnv,ctors,levels,a,x,xs)
     nil,cons = ctors
     rigid(e,peel(e,decltype(e,nil,levels),a),xs.ty) &&
         rigid(e,peel(e,peel(e,peel(e,decltype(e,cons,levels),a),x),xs),xs.ty)
 end
 
-function checklist(e,id,list,ctors,us,op)
+function checklist(e::ExportEnv,id,list,ctors,us,op)
     arity = op === :map ? 4 : 5
     args,t = telescope(e,decltype(e,id,us),arity,Ref(0))
     a,b,f = args[1],args[2],args[3]
@@ -117,7 +129,7 @@ function checklist(e,id,list,ctors,us,op)
     rule
 end
 
-function checkzip(e,id,list,ctors,us)
+function checkzip(e::ExportEnv,id,list,ctors,us)
     option = get(e.parts,(Int32(1),"Option"),Int32(0))
     options = unaryctors(e,option)
     isnothing(options) && return nothing
@@ -145,9 +157,11 @@ function checkzip(e,id,list,ctors,us)
     for (xc,l) in ((false,emptyA),(true,consA)), (yc,m) in ((false,emptyB),(true,consB))
         e.betas,e.fuel = 4096,1024
         lhs = applyval(e,applyval(e,prefix,l),m)
+        depth = e.convdepth
         ok = try
             rigid(e,lhs,ziprhs(e,candidate,lhs,l,m,levels[3],xc,yc))
         catch ex
+            e.convdepth = depth
             ex isa Verdict || rethrow()
             false
         end
@@ -156,7 +170,7 @@ function checkzip(e,id,list,ctors,us)
     iszero(mask) ? nothing : ZipRule(nil,cons,none,some,mask)
 end
 
-function certifylist!(e,id)
+function certifylist!(e::ExportEnv,id)
     list, label = e.components[id]
     e.components[list] == (Int32(1),"List") || return
     op = if label == "map"
@@ -174,7 +188,7 @@ function certifylist!(e,id)
     length(d.params) == (op === :zipWithAll ? 3 : op === :index ? 1 : 2) || return
     ctors = unaryctors(e,list)
     isnothing(ctors) && return
-    beta,fuel = e.betas,e.fuel
+    beta,fuel,depth = e.betas,e.fuel,e.convdepth
     e.betas,e.fuel = 4096,1024
     try
         us = Int32[universe!(e.universes,LParam,p) for p in d.params]
@@ -189,12 +203,12 @@ function certifylist!(e,id)
     catch ex
         ex isa Verdict || rethrow()
     finally
-        e.betas,e.fuel = beta,fuel
+        e.betas,e.fuel,e.convdepth = beta,fuel,depth
     end
     nothing
 end
 
-function checkindex(e,id,list,ctors,us)
+function checkindex(e::ExportEnv,id,list,ctors,us)
     nat,z,sc = e.nat
     nat == 0 && return nothing
     args,t = telescope(e,decltype(e,id,us),4,Ref(0))
@@ -211,24 +225,26 @@ function checkindex(e,id,list,ctors,us)
     rigid(e,at(cons,VApp(VConst(sc,NOLEVELS),i)),at(l,i)) || return nothing
     IndexRule(ctors...)
 end
-function listindex(e,r,v,h,strict)
+function listindex(e::ExportEnv,r::IndexRule,v::VApp,h::VConst,strict::Bool)::Union{Nothing,Value}
     u = only(h.levels)
-    l = knownlist(e,r,v.fn.arg,u,strict)
+    l = knownlist(e,r,spineprefix(v,1).arg,u,strict)
     isnothing(l) && return nothing
-    l.head.name == r.cons || return nothing
+    (l.head::VConst).name == r.cons || return nothing
     n = force(v.arg)
     i = n isa VNat ? n.value : closedarg(e,n,32) ? speculate(numeral,e,n) : nothing
-    (i === false || isnothing(i) || !(0 <= i <= 4096)) && return nothing
+    i === false && return nothing
+    isnothing(i) && return nothing
+    0 <= i <= 4096 || return nothing
     cell = l
     k = Int(i)
     while k > 0
         tail = cell.arg
         k -= 1
         cell = knownlist(e,r,tail,u,strict)
-        if isnothing(cell) || cell.head.name != r.cons
+        if isnothing(cell) || (cell.head::VConst).name != r.cons
             # Nil and neutral tails retain the original function and default.
-            return applied(e,v.fn.fn,(tail,VNat(k)))
+            return applyval(e,applyval(e,spineprefix(v,2),tail),VNat(k))
         end
     end
-    cell.fn.arg
+    spineprefix(cell,1).arg
 end

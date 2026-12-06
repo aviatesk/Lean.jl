@@ -1,190 +1,85 @@
-const NOARGS = Value[]
-function spine(@nospecialize(v::Value))
-    v = force(v)
-    v isa VApp || return v,NOARGS
-    args = Vector{Value}(undef,v.arity)
-    for i in length(args):-1:1
-        cell = v::VApp
-        args[i] = cell.arg
-        v = cell.fn
-    end
-    v,args
+function spine(e::ExportEnv,v::Value)::Tuple{Value,Vector{Value}}
+    v = force(e,v)
+    isapp(e,v) ? (apphead(e,v),collect(arguments(e,v))) : (v,Value[])
 end
-
-function spinearg(@nospecialize(v::Value),i::Integer)::Value
-    v isa VApp || reject("constructor field missing")
-    cell = v
-    1 <= i <= cell.arity || reject("constructor field missing")
-    for _ in 1:cell.arity-i
-        cell = cell.fn::VApp
-    end
-    cell.arg
-end
-function applied(e::ExportEnv, @nospecialize(head::Value), args)
-    for arg in args
-        head = applyval(e,head,arg)
-    end
-    head
-end
-fresh!(counter,ty) = VVar((counter[] -= 1),ty)
+applied(e::ExportEnv,head::Value,args) = apply(e,head,Value[args...])
+fresh!(e::ExportEnv,counter,ty::Value) = mkvar(e,(counter[] -= 1),ty)
 
 # Generated recursors and computation rules must agree even at proof-valued
 # positions. Ordinary type conversion would erase precisely those differences.
-function rigid(e::ExportEnv,a::Value,b::Value,k=0)::Bool
-    Base.@nospecialize a b
-    a,b = force(a),force(b)
-    a === b && return true
-    a isa VNat && b isa VNat && return a.value == b.value
-    a isa VNat && b isa VConst && b.name == e.nat[2] && return iszero(a.value)
-    b isa VNat && a isa VConst && a.name == e.nat[2] && return iszero(b.value)
-    rigidshape(e,a,b,k) && return true
-    a1,b1 = unfold(e,a),unfold(e,b)
-    isnothing(a1) && isnothing(b1) && return false
-    rigid(e,isnothing(a1) ? a : a1,isnothing(b1) ? b : b1,k)
+function rigid(e::ExportEnv,a::Value,b::Value)::Bool
+    a,b = force(e,a),force(e,b)
+    a == b && return true
+    isnat(e,a) && isnat(e,b) && return natval(e,a) == natval(e,b)
+    isnat(e,a) && return iszero(natval(e,a)) && isconst(e,b) && constname(e,b) == e.nat[2]
+    isnat(e,b) && return iszero(natval(e,b)) && isconst(e,a) && constname(e,a) == e.nat[2]
+    rigidshape(e,a,b) && return true
+    a1,b1 = rigidstep(e,a),rigidstep(e,b)
+    isnone(a1) && isnone(b1) && return false
+    rigid(e,isnone(a1) ? a : a1,isnone(b1) ? b : b1)
 end
-function rigidshape(e::ExportEnv,a::Value,b::Value,k)::Bool
-    Base.@nospecialize a b
-    if a isa VConst && b isa VConst
-        return a.name == b.name && length(a.levels) == length(b.levels) &&
-            all(ueq(e.universes,i,j) for (i,j) in zip(a.levels,b.levels))
-    elseif a isa VVar && b isa VVar
-        return a === b
-    elseif a isa VApp && b isa VApp
-        return a.arity == b.arity && rigidshape(e,a.head,b.head,k) &&
-            rigid(e,a.fn,b.fn,k) && rigid(e,a.arg,b.arg,k)
-    elseif a isa VProj && b isa VProj
-        return a.name == b.name && a.index == b.index && rigid(e,a.source,b.source,k)
-    elseif a isa VSort && b isa VSort
-        return ueq(e.universes,a.level,b.level)
-    elseif a isa VBinder && b isa VBinder && a.pi == b.pi && rigid(e,a.dom,b.dom,k)
-        x = VVar(k,a.dom)
-        return rigid(e,enter(e,a,x),enter(e,b,x),k+1)
+function rigidstep(e::ExportEnv,v::Value)::Value
+    c = whnfcore(e,v)
+    c == v ? unfold(e,v) : c
+end
+function rigidshape(e::ExportEnv,a::Value,b::Value)::Bool
+    ra,rb = rec(e,a),rec(e,b)
+    ra.kind == rb.kind || return false
+    ra.kind == KCONST && return sameconst(e,ra,rb)
+    ra.kind == KVAR && return a == b
+    ra.kind == KSORT && return ueq(e.universes,ra.a,rb.a)
+    ra.kind == KAPP && return rigidspine(e,a,b)
+    ra.kind == KPROJ && return ra.a == rb.a && ra.b == rb.b && rigid(e,Value(ra.c),Value(rb.c))
+    ra.kind == KBINDER && ra.pi == rb.pi || return false
+    rigid(e,binderdom(e,a),binderdom(e,b)) || return false
+    x = mkvar(e,0,force(e,binderdom(e,a)))
+    rigid(e,enter(e,a,x),enter(e,b,x))
+end
+function rigidspine(e::ExportEnv,a::Value,b::Value)::Bool
+    nargs(e,a) == nargs(e,b) && rigidshape(e,apphead(e,a),apphead(e,b)) || return false
+    all(i->rigid(e,argument(e,a,i),argument(e,b,i)),1:nargs(e,a))
+end
+# Whether any argument of the spine `v` mentions `id`. Arguments are read afresh
+# because checking may grow the store.
+function mentionsargs(e::ExportEnv,v::Value,id)::Bool
+    for i in 1:nargs(e,v)
+        mentions(e,argument(e,v,i),id) && return true
     end
     false
 end
-function mentions(e::ExportEnv,@nospecialize(v::Value),id,k=0)::Bool
-    v = force(v)
-    v isa VConst && return v.name == id
-    v isa VApp && return mentions(e,v.fn,id,k) || mentions(e,v.arg,id,k)
-    v isa VProj && return mentions(e,v.source,id,k)
-    if v isa VBinder
-        return mentions(e,v.dom,id,k) || mentions(e,enter(e,v,VVar(k,v.dom)),id,k+1)
-    end
-    false
+function mentions(e::ExportEnv,v::Value,id)::Bool
+    v = force(e,v)
+    isconst(e,v) && return constname(e,v) == id
+    isapp(e,v) && return mentions(e,apphead(e,v),id) || mentionsargs(e,v,id)
+    isproj(e,v) && return mentions(e,projsource(e,v),id)
+    isbinder(e,v) || return false
+    dom = force(e,binderdom(e,v))
+    mentions(e,dom,id) || mentions(e,enter(e,v,mkvar(e,0,dom)),id)
 end
-
-function fieldbinder(e::ExportEnv,@nospecialize(ty::Value))::VBinder
-    ty isa VBinder && ty.pi && return ty
-    ty = whnf(e,ty)
-    ty isa VBinder || reject("expected constructor telescope")
-    ty.pi || reject("expected constructor telescope")
-    ty
-end
-
-function projectiontype(e::ExportEnv,id::Int32,index::Integer,
-                        @nospecialize(source::Value),@nospecialize(ty::Value))::Value
-    ty = whnf(e,ty)
-    head = headval(ty)
-    head isa VConst || reject("projection source type mismatch")
-    head.name == id || reject("projection source type mismatch")
-    st = get(e.structures,id,nothing)
-    isnothing(st) && reject("projection from non-structure")
-    index < st.nfields || reject("projection index out of bounds")
-    d = e.declarations[st.ctor]
-    cur = evaluate(e,d.ty,Scope(nothing,d.params,head.levels))
-    if st.nparams == 1
-        cur = enter(e,fieldbinder(e,cur),spinearg(ty,1))
-    elseif st.nparams > 1
-        _,args = spine(ty)
-        for arg in @view args[1:st.nparams]
-            cur = enter(e,fieldbinder(e,cur),arg)
-        end
-    end
-    prop = ueq(e.universes,valuesort(e,ty),ZERO)
-    for i in 0:index
-        binder = fieldbinder(e,cur)
-        if i == index
-            prop && !ueq(e.universes,valuesort(e,binder.dom),ZERO) && reject("data projection from proposition")
-            return binder.dom
-        end
-        body = binder.closure.body
-        readsfield = !iszero(e.facts[body].mask & 1)
-        if readsfield && prop && !ueq(e.universes,valuesort(e,binder.dom),ZERO)
-            # A deep subexpression can saturate the mask before binders
-            # shift it back down. Check the exact dependency before rejecting.
-            usesbound(e,body,0) && reject("dependent projection past data in proposition")
-            readsfield = false
-        end
-        cur = enter(e,binder,readsfield ? VProj(id,i,source) : source)
-    end
-    error("unreachable field index")
-end
-
-function usesbound(e::ExportEnv,id,idx)::Bool
-    todo = Tuple{Int32,Int}[(id,idx)]
-    seen = Set{Tuple{Int32,Int}}()
-    while !isempty(todo)
-        item = pop!(todo)
-        id,idx = item
-        f = e.facts[id]
-        idx >= f.support && continue
-        idx == f.support-1 && return true
-        idx < 64 && iszero((f.mask >> idx) & 1) && continue
-        item in seen && continue
-        push!(seen,item)
-        n = e.nodes[id]
-        if n.tag == App
-            push!(todo,(n.a,idx),(n.b,idx))
-        elseif n.tag in (Lam,Pi)
-            push!(todo,(n.a,idx),(n.b,idx+1))
-        elseif n.tag == LetTerm
-            push!(todo,(n.a,idx),(n.b,idx),(n.c,idx+1))
-        elseif n.tag == Proj || n.tag == Annot
-            push!(todo,(n.tag == Proj ? n.c : n.a,idx))
-        end
-    end
-    false
-end
-function valuesort(e::ExportEnv,v::Value)::Int32
-    Base.@nospecialize v
-    v = force(v)
-    if v isa VSort
-        return universe!(e.universes,LSucc,v.level)
-    elseif v isa VBinder && v.pi
-        # Bound variables introduced here only supply their types.
-        return universe!(e.universes,LIMax,valuesort(e,v.dom),
-                         valuesort(e,enter(e,v,VVar(0,v.dom))))
-    end
-    t = neutraltype(e,v)
-    isnothing(t) && decline("unsupported constructor field type")
-    t = whnf(e,t)
-    t isa VSort || reject("expected field type")
-    t.level
-end
-function peel(e::ExportEnv,v,x; pi=true)
-    v isa VBinder && v.pi == pi && rigid(e,v.dom,x.ty) ||
+function peel(e::ExportEnv,v::Value,x::Value; pi=true)
+    isbinder(e,v) && rec(e,v).pi == pi && rigid(e,binderdom(e,v),vartype(e,x)) ||
         reject("generated telescope domain mismatch")
     enter(e,v,x)
 end
 function telescope(e::ExportEnv,v,n,counter)
-    xs = VVar[]
+    xs = Value[]
     for _ in 1:n
-        v isa VBinder || (v = whnf(e,v))
-        v isa VBinder || reject("inductive telescope is too short")
-        v.pi || reject("inductive telescope is too short")
-        x = fresh!(counter,v.dom)
+        isbinder(e,v) || (v = whnf(e,v))
+        isbinder(e,v) || reject("inductive telescope is too short")
+        rec(e,v).pi || reject("inductive telescope is too short")
+        x = fresh!(e,counter,force(e,binderdom(e,v)))
         push!(xs,x)
         v = enter(e,v,x)
     end
     xs, v
 end
 function familyindices(e::ExportEnv,result,family,params,ni)
-    head,args = spine(result)
+    head,args = spine(e,result)
     rigid(e,head,family) && length(args) == length(params)+ni ||
         reject("wrong inductive family or index count")
     all(rigid(e,a,b) for (a,b) in zip(params,args)) || reject("nonuniform parameter")
     indices = args[length(params)+1:end]
-    any(x->mentions(e,x,family.name),indices) && reject("inductive occurrence in index")
+    any(x->mentions(e,x,constname(e,family)),indices) && reject("inductive occurrence in index")
     indices
 end
 function openparams(e::ExportEnv, ty, params)
@@ -193,270 +88,265 @@ function openparams(e::ExportEnv, ty, params)
     end
     ty
 end
+# Universe parameter levels of a declaration, in parameter order.
+paramlevels(e::ExportEnv,ps) = Int32[universe!(e.universes,LParam,p) for p in ps]
 function inddecl(e::ExportEnv,d)
-    d["isUnsafe"] === false || decline("unsafe inductive declaration")
+    d["isUnsafe"] == false || decline("unsafe inductive declaration")
     id = name(e,d["name"])
     id != 1 && !haskey(e.declarations,id) || reject("duplicate declaration")
     ps = names(e,d["levelParams"])
     allunique(ps) && !(1 in ps) || reject("invalid universe parameters")
-    us = Int32[universe!(e.universes,LParam,p) for p in ps]
-    id, Declaration(ps,term(e,d["type"]),0), Scope(nothing,ps,us)
+    enterparams!(e,ps)
+    id, Declaration(e.paramsid,term(e,d["type"]),0), scope(e,e.paramsid,levelsid(e,paramlevels(e,ps)))
+end
+
+function recursivefield(e,ty,id,family,params,ni,fresh)
+    target = whnf(e,ty)
+    binders = Value[]
+    while ispi(e,target)
+        mentions(e,binderdom(e,target),id) && reject("negative inductive occurrence")
+        y = fresh!(e,fresh,binderdom(e,target))
+        push!(binders,y)
+        target = whnf(e,enter(e,target,y))
+    end
+    hd = headval(e,force(e,target))
+    isconst(e,hd) || decline("nested recursive field")
+    constname(e,hd) == id || decline("nested recursive field")
+    binders,familyindices(e,target,family,params,ni)
 end
 function inductive!(e::ExportEnv,d)
     length(d["types"]) == 1 || return inductivegroup!(e,d)
     t = only(d["types"])
     t["numNested"] == 0 || return inductivegroup!(e,d)
     length(d["recs"]) == 1 || reject("expected a single recursor")
+    family = singlefamily!(e,t)
+    ctors = singleconstructors!(e,d,family)
+    recursor = singlerecursor!(e,d,family,ctors)
+    rules = singlerules!(e,family,ctors,recursor)
+    installsingle!(e,family,ctors,recursor,rules)
+end
+
+function singlefamily!(e,t)
     id,decl,s = inddecl(e,t)
     names(e,t["all"]) == [id] || reject("incorrect inductive group")
     sortof(e,decl.ty,s)
-    family = VConst(id,s.sub.levels)
+    us = paramlevels(e,declparams(e,decl))
+    family = mkconst(e,id,us)
     np,ni = nat(t["numParams"]),nat(t["numIndices"])
     fresh = Ref(0)
     params,indexTy = telescope(e,evaluate(e,decl.ty,s),np,fresh)
     indices,terminal = telescope(e,indexTy,ni,fresh)
-    terminal isa VSort || (terminal = whnf(e,terminal))
-    terminal isa VSort || reject("family does not return a sort")
+    issort(e,terminal) || (terminal = whnf(e,terminal))
+    issort(e,terminal) || reject("family does not return a sort")
     e.declarations[id] = decl
+    (;t,id,decl,us,family,np,ni,fresh,params,indices,terminal)
+end
+
+function singleconstructors!(e,d,f)
     constructors = d["ctors"]
     nctors = length(constructors)
-    ctorids = names(e,t["ctors"])
+    ctorids = names(e,f.t["ctors"])
     ctorids == [name(e,c["name"]) for c in constructors] && allunique(ctorids) ||
         reject("constructor list mismatch")
-    # Large elimination from a proposition is restricted to empty types or
-    # singleton constructors with no computational choice of fields.
-    nonzero = ueq(e.universes,universe!(e.universes,LMax,
-                       universe!(e.universes,LSucc,ZERO),terminal.level),terminal.level)
+    one = universe!(e.universes,LSucc,ZERO)
+    nonzero = ueq(e.universes,universe!(e.universes,LMax,one,sortlevel(e,f.terminal)),sortlevel(e,f.terminal))
     singleton = nctors <= 1
     isrec = false
     reflexive = false
     ctorinfo = []
     for (i,c) in enumerate(constructors)
-        cid,cd,cs = inddecl(e,c)
-        cd.params == decl.params && name(e,c["induct"]) == id &&
-            c["cidx"] == i-1 && c["numParams"] == np || reject("constructor metadata")
-        sortof(e,cd.ty,cs)
-        fieldTy = openparams(e,evaluate(e,cd.ty,cs),params)
-        fields,result = telescope(e,fieldTy,nat(c["numFields"]),fresh)
-        out = familyindices(e,result,family,params,ni)
-        recursive = Tuple{VVar,Vector{VVar},Vector{Value}}[]
-        for x in fields
-            lev = valuesort(e,x.ty)
-            ueq(e.universes,terminal.level,ZERO) ||
-                ueq(e.universes,universe!(e.universes,LMax,lev,terminal.level),terminal.level) ||
-                reject("constructor field universe too large")
-            if mentions(e,x.ty,id)
-                target = whnf(e,x.ty)
-                binders = VVar[]
-                while target isa VBinder && target.pi
-                    mentions(e,target.dom,id) && reject("negative inductive occurrence")
-                    y = fresh!(fresh,target.dom)
-                    push!(binders,y)
-                    target = whnf(e,enter(e,target,y))
-                end
-                hd = headval(target)
-                hd isa VConst || decline("nested recursive field")
-                hd.name == id || decline("nested recursive field")
-                reflexive |= !isempty(binders)
-                push!(recursive,(x,binders,familyindices(e,target,family,params,ni)))
-            end
-            singleton &= ueq(e.universes,lev,ZERO) || any(y->x === force(y),out)
-        end
-        isrec |= !isempty(recursive)
-        push!(ctorinfo,(cid,cd,fields,out,recursive))
+        info,singleton,reflexive = singleconstructor(e,f,c,i,singleton,reflexive)
+        isrec |= !isempty(info[5])
+        push!(ctorinfo,info)
     end
-    t["isRec"] == isrec || reject("incorrect recursive flag")
-    t["isReflexive"] == reflexive || reject("incorrect reflexive flag")
+    finishconstructors!(e,f,ctorinfo,isrec,reflexive)
+    (;nctors,ctorids,nonzero,singleton,isrec,reflexive,ctorinfo)
+end
+
+function finishconstructors!(e,f,ctorinfo,isrec,reflexive)
+    f.t["isRec"] == isrec || reject("incorrect recursive flag")
+    f.t["isReflexive"] == reflexive || reject("incorrect reflexive flag")
     for (cid,cd,_,_,_) in ctorinfo
         e.declarations[cid] = cd
     end
+end
 
+function singleconstructor(e,f,c,i,singleton,reflexive)
+    cid,cd,cs = inddecl(e,c)
+    cd.paramsid == f.decl.paramsid && name(e,c["induct"]) == f.id &&
+        c["cidx"] == i-1 && c["numParams"] == f.np || reject("constructor metadata")
+    sortof(e,cd.ty,cs)
+    fieldTy = openparams(e,evaluate(e,cd.ty,cs),f.params)
+    fields,result = telescope(e,fieldTy,nat(c["numFields"]),f.fresh)
+    out = familyindices(e,result,f.family,f.params,f.ni)
+    recursive,singleton,reflexive = singlefields(e,f,fields,out,singleton,reflexive)
+    (cid,cd,fields,out,recursive),singleton,reflexive
+end
+
+function singlefields(e,f,fields,out,singleton,reflexive)
+    recursive = Tuple{Value,Vector{Value},Vector{Value}}[]
+    for x in fields
+        lev = valuesort(e,vartype(e,x))
+        ueq(e.universes,sortlevel(e,f.terminal),ZERO) ||
+            ueq(e.universes,universe!(e.universes,LMax,lev,sortlevel(e,f.terminal)),sortlevel(e,f.terminal)) ||
+            reject("constructor field universe too large")
+        if mentions(e,vartype(e,x),f.id)
+            binders,args = recursivefield(e,vartype(e,x),f.id,f.family,f.params,f.ni,f.fresh)
+            reflexive |= !isempty(binders)
+            push!(recursive,(x,binders,args))
+        end
+        singleton &= ueq(e.universes,lev,ZERO) || any(y->x == force(e,y),out)
+    end
+    recursive,singleton,reflexive
+end
+
+function singlerecursor!(e,d,f,c)
     r = only(d["recs"])
     rid,rd,rs = inddecl(e,r)
-    get(e.parts,(id,"rec"),0) == rid || reject("incorrect recursor name")
-    names(e,r["all"]) == [id] && r["numParams"] == np && r["numIndices"] == ni &&
-        r["numMotives"] == 1 && r["numMinors"] == nctors || reject("incorrect recursor metadata")
-    isk = ueq(e.universes,terminal.level,ZERO) && nctors == 1 && isempty(ctorinfo[1][3])
+    get(e.parts,(f.id,"rec"),0) == rid || reject("incorrect recursor name")
+    names(e,r["all"]) == [f.id] && r["numParams"] == f.np && r["numIndices"] == f.ni &&
+        r["numMotives"] == 1 && r["numMinors"] == c.nctors || reject("incorrect recursor metadata")
+    isk = ueq(e.universes,sortlevel(e,f.terminal),ZERO) && c.nctors == 1 && isempty(c.ctorinfo[1][3])
     r["k"] == isk || reject("incorrect K flag")
-    if nonzero || singleton
-        length(rd.params) == length(decl.params)+1 && rd.params[2:end] == decl.params ||
-            reject("incorrect large elimination universe")
-        target = VSort(first(rs.sub.levels))
-    else
-        rd.params == decl.params || reject("large elimination from Prop")
-        target = VSort(ZERO)
-    end
+    target = singletarget(e,f,c,rd)
     sortof(e,rd.ty,rs)
-    cursor = openparams(e,evaluate(e,rd.ty,rs),params)
-    cursor isa VBinder || reject("missing motive")
-    cursor.pi || reject("missing motive")
-    motive = fresh!(fresh,cursor.dom)
-    familyAt = applied(e,applied(e,family,params),indices)
-    major = fresh!(fresh,familyAt)
-    motiveBody = openparams(e,motive.ty,indices)
-    rigid(e,peel(e,motiveBody,major),target) || reject("incorrect motive sort")
-    cursor = enter(e,cursor,motive)
-    minors = VVar[]
-    for (cid,_,fields,out,recursive) in ctorinfo
-        cursor isa VBinder || reject("missing minor premise")
-        cursor.pi || reject("missing minor premise")
-        minor = fresh!(fresh,cursor.dom)
-        push!(minors,minor)
-        m = openparams(e,minor.ty,fields)
-        for (x,binders,args) in recursive
-            m isa VBinder || reject("missing induction hypothesis")
-            m.pi || reject("missing induction hypothesis")
-            ih = fresh!(fresh,m.dom)
-            target = openparams(e,m.dom,binders)
-            rigid(e,target,applyval(e,applied(e,motive,args),applied(e,x,binders))) ||
-                reject("incorrect induction hypothesis")
-            m = enter(e,m,ih)
-        end
-        ctor = applied(e,applied(e,VConst(cid,s.sub.levels),params),fields)
-        rigid(e,m,applyval(e,applied(e,motive,out),ctor)) || reject("incorrect minor premise result")
-        cursor = enter(e,cursor,minor)
-    end
-    result = peel(e,openparams(e,cursor,indices),major)
-    rigid(e,result,applyval(e,applied(e,motive,indices),major)) || reject("incorrect recursor result")
-
+    cursor = openparams(e,evaluate(e,rd.ty,rs),f.params)
+    motive,major,cursor = singlemotive(e,f,cursor,target)
+    minors,cursor = singleminors(e,f,c,cursor,motive)
+    result = peel(e,openparams(e,cursor,f.indices),major)
+    rigid(e,result,applyval(e,applied(e,motive,f.indices),major)) || reject("incorrect recursor result")
     e.declarations[rid] = rd
-    prefix = VVar[params; motive; minors]
-    rec = applied(e,VConst(rid,rs.sub.levels),prefix)
-    rules = Dict{Int32,ComputationRule}()
-    length(r["rules"]) == nctors || reject("missing computation rules")
-    for rule in r["rules"]
-        cid = name(e,rule["ctor"])
-        i = findfirst(==(cid),ctorids)
-        isnothing(i) && reject("invalid computation rule constructor")
-        haskey(rules,cid) && reject("invalid computation rule constructor")
-        _,_,fields,_,recursive = ctorinfo[i]
-        rule["nfields"] == length(fields) || reject("incorrect rule field count")
-        rhs = term(e,rule["rhs"])
-        # Before evaluation, verify every subterm, including annotations in
-        # branches that beta-reduction could discard.
-        infer(e,rhs,rs)
-        val = evaluate(e,rhs,rs)
-        for arg in Iterators.flatten((prefix,fields))
-            val = peel(e,val,arg;pi=false)
-        end
-        h,argv = spine(val)
-        rigid(e,h,minors[i]) && length(argv) == length(fields)+length(recursive) &&
-            all(rigid(e,a,b) for (a,b) in zip(argv,fields)) || reject("incorrect computation rule")
-        for ((x,binders,args),hyp) in zip(recursive, @view argv[length(fields)+1:end])
-            for y in binders
-                hyp = peel(e,hyp,y;pi=false)
-            end
-            rigid(e,hyp,applyval(e,applied(e,rec,args),applied(e,x,binders))) ||
-                reject("incorrect recursive call in computation rule")
-        end
-        direct = Int[]
-        for (x,binders,recindices) in recursive
-            field = findfirst(y->y === x,fields)
-            if !isempty(binders) || !isempty(recindices) || isnothing(field)
-                direct = nothing
-                break
-            end
-            push!(direct,field)
-        end
-        rules[cid] = ComputationRule(length(fields),rhs,np,np+1+i,direct)
-    end
-    e.recursors[rid] = RecInfo(np,1,ni,nctors,isk,rules)
-    e.families[id] = (Int(np),Int(ni),ctorids)
-    one = universe!(e.universes,LSucc,ZERO)
-    if ueq(e.universes,universe!(e.universes,LMax,terminal.level,one),terminal.level)
-        for (i,cid) in enumerate(ctorids)
-            e.datactors[cid] = (Int(np),Int(np)+length(ctorinfo[i][3]))
-        end
-    end
-    if nctors == 1
-        e.structures[id] = StructInfo(only(ctorids),np,length(ctorinfo[1][3]),ni != 0,isrec)
-    end
-    if id == get(e.parts,(Int32(1),"Nat"),0) && isempty(s.sub.params) && np == ni == 0 &&
-       nctors == 2 && !reflexive && isempty(ctorinfo[1][3]) && length(ctorinfo[2][3]) == 1 &&
-       length(ctorinfo[2][5]) == 1 && ueq(e.universes,terminal.level,universe!(e.universes,LSucc,ZERO)) &&
-       ctorids == [get(e.parts,(id,"zero"),0),get(e.parts,(id,"succ"),0)]
-        e.nat = (id,ctorids[1],ctorids[2])
-    end
-    if id == get(e.parts,(Int32(1),"Bool"),0) && isempty(s.sub.params) && np == ni == 0 &&
-       nctors == 2 && all(c->isempty(c[3]),ctorinfo) &&
-       ueq(e.universes,terminal.level,universe!(e.universes,LSucc,ZERO)) &&
-       ctorids == [get(e.parts,(id,"false"),0),get(e.parts,(id,"true"),0)]
-        e.bools = (id,ctorids[1],ctorids[2])
+    prefix = Value[f.params; motive; minors]
+    recursor = applied(e,mkconst(e,rid,paramlevels(e,declparams(e,rd))),prefix)
+    (;r,rid,rd,rs,isk,minors,prefix,recursor)
+end
+
+function singletarget(e,f,c,rd)
+    if c.nonzero || c.singleton
+        params, recparams = declparams(e,f.decl), declparams(e,rd)
+        length(recparams) == length(params)+1 && @view(recparams[2:end]) == params ||
+            reject("incorrect large elimination universe")
+        mksort(e,first(paramlevels(e,declparams(e,rd))))
+    else
+        rd.paramsid == f.decl.paramsid || reject("large elimination from Prop")
+        mksort(e,ZERO)
     end
 end
 
-function iotastep(e::ExportEnv,v::VApp,@nospecialize(majorView::Value)=whnf(e,v.arg))::Union{Nothing,Value}
-    head = v.head
-    head isa VConst || return nothing
-    r = get(e.recursors,head.name,nothing)
-    isnothing(r) && return nothing
-    prefix = r.nparams+r.nmotives+r.nminors
-    v.arity == prefix+r.nindices+1 || return nothing
-    major = v.arg
-    if majorView isa VNat
-        _,z,s = e.nat
-        ctor = VConst(iszero(majorView.value) ? z : s,NOLEVELS)
-        fields = iszero(majorView.value) ? Value[] : Value[VNat(majorView.value-1)]
-    else
-        ctor,fields = spine(majorView)
+function singlemotive(e,f,cursor,target)
+    isbinder(e,cursor) || reject("missing motive")
+    rec(e,cursor).pi || reject("missing motive")
+    motive = fresh!(e,f.fresh,binderdom(e,cursor))
+    familyAt = applied(e,applied(e,f.family,f.params),f.indices)
+    major = fresh!(e,f.fresh,familyAt)
+    motiveBody = openparams(e,vartype(e,motive),f.indices)
+    rigid(e,peel(e,motiveBody,major),target) || reject("incorrect motive sort")
+    motive,major,enter(e,cursor,motive)
+end
+
+function singleminors(e,f,c,cursor,motive)
+    minors = Value[]
+    for (cid,_,fields,out,recursive) in c.ctorinfo
+        isbinder(e,cursor) || reject("missing minor premise")
+        rec(e,cursor).pi || reject("missing minor premise")
+        minor = fresh!(e,f.fresh,binderdom(e,cursor))
+        push!(minors,minor)
+        m = openparams(e,vartype(e,minor),fields)
+        m = singlehypotheses(e,f,motive,m,recursive)
+        ctor = applied(e,applied(e,mkconst(e,cid,f.us),f.params),fields)
+        rigid(e,m,applyval(e,applied(e,motive,out),ctor)) || reject("incorrect minor premise result")
+        cursor = enter(e,cursor,minor)
     end
-    rule = ctor isa VConst ? get(r.rules,ctor.name,nothing) : nothing
-    if isnothing(rule)
-        length(r.rules) == 1 || return nothing
-        # A nested auxiliary recursor can also eliminate a neutral structure.
-        # Its constructor fields are the projections of the major premise.
-        # Indexed K is restricted to the parameter-only constructor, and its
-        # instantiated result must match the major premise's indices.
-        ty = neutraltype(e,major)
-        isnothing(ty) && return nothing
-        family,params = spine(whnf(e,ty))
-        family isa VConst || return nothing
-        st = get(e.structures,family.name,nothing)
-        isnothing(st) && return nothing
-        st.recursive && return nothing
-        rule = get(r.rules,st.ctor,nothing)
-        isnothing(rule) && return nothing
-        if st.indexed
-            r.nmotives == 1 && r.k || return nothing
-            cd = e.declarations[st.ctor]
-            t = evaluate(e,cd.ty,Scope(nothing,cd.params,family.levels))
-            for x in @view params[1:st.nparams]
-                t = enter(e,t,x)
-            end
-            compareval(e,t,ty,0) || return nothing
-        elseif !r.k && ueq(e.universes,valuesort(e,whnf(e,ty)),ZERO)
-            return nothing
-        end
-        fields = Vector{Value}(undef,st.nparams + st.nfields)
-        copyto!(fields,1,params,1,st.nparams)
-        for i in 1:st.nfields
-            fields[st.nparams+i] = VProj(family.name,i-1,major)
-        end
+    minors,cursor
+end
+
+function singlehypotheses(e,f,motive,m,recursive)
+    for (x,binders,args) in recursive
+        isbinder(e,m) || reject("missing induction hypothesis")
+        rec(e,m).pi || reject("missing induction hypothesis")
+        ih = fresh!(e,f.fresh,binderdom(e,m))
+        target = openparams(e,binderdom(e,m),binders)
+        rigid(e,target,applyval(e,applied(e,motive,args),applied(e,x,binders))) ||
+            reject("incorrect induction hypothesis")
+        m = enter(e,m,ih)
     end
-    isnothing(rule) && return nothing
-    n,rhs,ctorparams = rule.nfields,rule.rhs,rule.ctorparams
-    length(fields) == ctorparams+n || return nothing
-    # The declaration checker established this minor and each induction
-    # hypothesis on fresh symbolic fields. Reuse the original recursor
-    # prefix so a discarded hypothesis never evaluates its major premise.
-    if !isnothing(rule.recursivefields)
-        val = spinearg(v,rule.minor)
-        for i in ctorparams+1:length(fields)
-            val = applyval(e,val,fields[i])
-        end
-        for i in rule.recursivefields
-            val = applyval(e,val,applyval(e,v.fn,fields[ctorparams+i]))
-        end
-        return val
+    m
+end
+
+function singlerules!(e,f,c,r)
+    rules = Dict{Int32,ComputationRule}()
+    length(r.r["rules"]) == c.nctors || reject("missing computation rules")
+    for rule in r.r["rules"]
+        cid = name(e,rule["ctor"])
+        i = findfirst(==(cid),c.ctorids)
+        isnothing(i) && reject("invalid computation rule constructor")
+        haskey(rules,cid) && reject("invalid computation rule constructor")
+        _,_,fields,_,recursive = c.ctorinfo[i]
+        rule["nfields"] == length(fields) || reject("incorrect rule field count")
+        rhs = term(e,rule["rhs"])
+        checksinglebody(e,r,fields,recursive,rhs,i)
+        direct = singledirect(fields,recursive)
+        rules[cid] = ComputationRule(length(fields),rhs,f.np,f.np+1+i,direct)
     end
-    d = e.declarations[head.name]
-    val = evaluate(e,rhs,Scope(nothing,d.params,head.levels))
-    if prefix > 0
-        part = v
-        for _ in 1:v.arity-prefix
-            part = part.fn::VApp
-        end
-        val = applyspine(e,val,part)
+    rules
+end
+
+# Check every subterm before evaluation, including discarded annotations.
+function checksinglebody(e,r,fields,recursive,rhs,i)
+    infer(e,rhs,r.rs)
+    val = evaluate(e,rhs,r.rs)
+    for arg in Iterators.flatten((r.prefix,fields))
+        val = peel(e,val,arg;pi=false)
     end
-    applied(e,val,@view fields[ctorparams+1:end])
+    h,argv = spine(e,val)
+    rigid(e,h,r.minors[i]) && length(argv) == length(fields)+length(recursive) &&
+        all(rigid(e,a,b) for (a,b) in zip(argv,fields)) || reject("incorrect computation rule")
+    for ((x,binders,args),hyp) in zip(recursive, @view argv[length(fields)+1:end])
+        for y in binders
+            hyp = peel(e,hyp,y;pi=false)
+        end
+        rigid(e,hyp,applyval(e,applied(e,r.recursor,args),applied(e,x,binders))) ||
+            reject("incorrect recursive call in computation rule")
+    end
+end
+
+function singledirect(fields,recursive)
+    direct = Int[]
+    for (x,binders,recindices) in recursive
+        field = findfirst(y->y == x,fields)
+        if !isempty(binders) || !isempty(recindices) || isnothing(field)
+            direct = nothing
+            break
+        end
+        push!(direct,field)
+    end
+    direct
+end
+
+function installsingle!(e,f,c,r,rules)
+    e.recursors[r.rid] = RecInfo(f.np,1,f.ni,c.nctors,r.isk,rules)
+    e.families[f.id] = (Int(f.np),Int(f.ni),c.ctorids)
+    for (i,cid) in enumerate(c.ctorids)
+        e.constructors[cid] = (f.id,Int32(f.np),Int32(length(c.ctorinfo[i][3])))
+    end
+    if c.nctors == 1
+        e.structures[f.id] = StructInfo(only(c.ctorids),f.np,length(c.ctorinfo[1][3]),f.ni != 0,c.isrec)
+    end
+    installsingleprimitives!(e,f,c)
+end
+
+function installsingleprimitives!(e,f,c)
+    if f.id == get(e.parts,(Int32(1),"Nat"),0) && isempty(declparams(e,f.decl)) && f.np == f.ni == 0 &&
+       c.nctors == 2 && !c.reflexive && isempty(c.ctorinfo[1][3]) && length(c.ctorinfo[2][3]) == 1 &&
+       length(c.ctorinfo[2][5]) == 1 &&
+       ueq(e.universes,sortlevel(e,f.terminal),universe!(e.universes,LSucc,ZERO)) &&
+       c.ctorids == [get(e.parts,(f.id,"zero"),0),get(e.parts,(f.id,"succ"),0)]
+        e.nat = (f.id,c.ctorids[1],c.ctorids[2])
+    end
+    if f.id == get(e.parts,(Int32(1),"Bool"),0) && isempty(declparams(e,f.decl)) && f.np == f.ni == 0 &&
+       c.nctors == 2 && all(x->isempty(x[3]),c.ctorinfo) &&
+       ueq(e.universes,sortlevel(e,f.terminal),universe!(e.universes,LSucc,ZERO)) &&
+       c.ctorids == [get(e.parts,(f.id,"false"),0),get(e.parts,(f.id,"true"),0)]
+        e.bools = (f.id,c.ctorids[1],c.ctorids[2])
+    end
 end

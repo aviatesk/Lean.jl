@@ -22,7 +22,7 @@ function checkparallel(path,jobs)
     data = read(path)
     tasks = map(1:jobs) do worker
         Threads.@spawn try
-            checkpartition(data,worker,jobs)
+            onlargestack(() -> checkpartition(data,worker,jobs))
         catch err
             err isa Verdict || rethrow()
             err

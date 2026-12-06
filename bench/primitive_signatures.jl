@@ -5,7 +5,7 @@ import TOML
 const K = Lean
 const NAT_OPS = ("div","mod","gcd","land","lor","xor","shiftLeft","shiftRight")
 const INT_OPS = ("add","sub","mul","neg")
-const OPS = Set((type, op) for (type, operations) in (("Nat", NAT_OPS), ("Int", INT_OPS))
+const OPS = Set(K.NamePart[type, op] for (type, operations) in (("Nat", NAT_OPS), ("Int", INT_OPS))
                 for op in operations)
 groups = Vector{K.NamePart}[]
 operations = Dict{K.NamePath,String}()
@@ -24,6 +24,6 @@ open(only(ARGS)) do io
 end
 length(operations) == length(OPS) || error("incomplete primitive export")
 rows = [Dict("name" => collect(path), "digest" => operations[path])
-        for path in sort!(collect(keys(operations)))]
+        for path in sort!(collect(keys(operations)); by=K.fingerprintkey)]
 TOML.print(stdout, Dict("groups" => sort!(groups; by=K.fingerprintkey),
-                        "operations" => rows); sorted=true)
+    "operations" => rows); sorted=true)

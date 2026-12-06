@@ -1,0 +1,23 @@
+The following NDJSON fixtures were exported from the Lean Kernel Arena,
+https://github.com/leanprover/lean-kernel-arena, revision
+63a1b0244efb50cdab1de506f0d8c9ab3e35a097, using Lean 4.36.0 and
+leanexport 3.1.0. The upstream project is licensed under Apache-2.0;
+the accompanying ARENA-LICENSE contains its license.
+
+The six numbered fixtures regression-{056,098,104,105,106,107}* were
+regenerated from tutorial/Tutorial.lean using the upstream tutorial exporter.
+quot-lift-reduction.ndjson is the tutorial exporter output for
+130_quotLiftReduction.
+The other Arena fixtures were regenerated from the corresponding source and
+export-decls in these upstream test specifications:
+
+  tests/bugs/open-term-cache-context.yaml
+  tests/bugs/proj-of-param-prop.yaml
+  tests/bugs/eta-ctor-alias.yaml
+  tests/bugs/rec-rule-wrong-arg.yaml
+  tests/perf/discarded-argument-match.yaml
+
+integer-primitives.ndjson was regenerated with Lean 4.36.0 from Lean's
+Apache-2.0-licensed Init sources using:
+  leanexport Init -- Int.add Int.sub Int.neg Int.mul
+Lean source: https://github.com/leanprover/lean4/tree/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9/src/Init

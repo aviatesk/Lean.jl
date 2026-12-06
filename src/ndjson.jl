@@ -34,43 +34,44 @@ end
 underbinder(body::ExprFacts) = (body.mask >> 1) | (UInt64(body.support > 64) << 63)
 
 @inline function applicationnode(e::ExportEnv,fn,arg)
-    operand = e.nodes[arg]
+    operand = @inbounds e.nodes[arg]
     # Bound operands carry a one-based index directly into the context.
     bound = operand.tag == Bound ? operand.a+Int32(1) : Int32(0)
-    Node(App,fn,arg,bound)
+    prefix = shortspinelength(@inbounds e.nodes[fn])
+    length = min(prefix+0x01,SPINE_LIMIT)
+    Node(App,length << 3,fn,arg,bound)
 end
 
 @inline function applicationfacts!(e::ExportEnv,fn,arg)
-    f,a = use!(e,fn), use!(e,arg)
-    appdepth = min(255,1 + max(f.appdepth,a.appdepth))
+    f,a = e.facts[fn], e.facts[arg]
     support = max(f.support,a.support)
     mask = f.mask | a.mask
     dependent = f.leveldependent | a.leveldependent
-    push!(e.facts,ExprFacts(mask,support,0,appdepth,dependent))
+    facts = ExprFacts(mask,support,dependent)
+    push!(e.facts,facts)
+    facts
 end
 
-function addnode!(e::ExportEnv,id,n)
-    if n.tag == App
-        appendid!(e.nodes,e.termids,id,applicationnode(e,n.a,n.b))
-        applicationfacts!(e,n.a,n.b)
-        return
-    end
-    appendid!(e.nodes,e.termids,id,n)
+function binderfacts(e::ExportEnv,n)
+    domain, body = e.facts[n.a], e.facts[n.b]
+    ExprFacts(domain.mask | underbinder(body), max(domain.support,body.support-Int32(1)),
+        domain.leveldependent | body.leveldependent)
+end
+
+function letfacts(e::ExportEnv,n)
+    ty, value, body = e.facts[n.a], e.facts[n.b], e.facts[n.c]
+    ExprFacts(ty.mask | value.mask | underbinder(body), max(ty.support,value.support,body.support-Int32(1)),
+        ty.leveldependent | value.leveldependent | body.leveldependent)
+end
+
+function nodefacts(e::ExportEnv,n)
     depth = Int32(0)
     bits = UInt64(0)
     dependent = false
-    if n.tag in (Lam,Pi)
-        domain, body = use!(e,n.a), use!(e,n.b)
-        depth = max(domain.support,body.support-Int32(1))
-        bits = domain.mask | underbinder(body)
-        dependent = domain.leveldependent | body.leveldependent
-    elseif n.tag == LetTerm
-        ty, value, body = use!(e,n.a), use!(e,n.b), use!(e,n.c)
-        depth = max(ty.support,value.support,body.support-Int32(1))
-        bits = ty.mask | value.mask | underbinder(body)
-        dependent = ty.leveldependent | value.leveldependent | body.leveldependent
-    elseif n.tag in (Proj,Annot)
-        child = use!(e,n.tag == Proj ? n.c : n.a)
+    n.tag in (Lam,Pi) && return binderfacts(e,n)
+    n.tag == LetTerm && return letfacts(e,n)
+    if n.tag in (Proj,Annot)
+        child = e.facts[n.tag == Proj ? n.c : n.a]
         depth, bits, dependent = child.support, child.mask, child.leveldependent
     elseif n.tag == Bound
         depth = n.a+Int32(1)
@@ -80,33 +81,49 @@ function addnode!(e::ExportEnv,id,n)
     elseif n.tag == SortTerm
         dependent = e.universes.hasparams[n.a]
     end
-    push!(e.facts,ExprFacts(bits,depth,0,0,dependent))
+    ExprFacts(bits,depth,dependent)
 end
-function use!(e::ExportEnv,i)
-    f = e.facts[i]
-    if f.uses < 2
-        e.facts[i] = ExprFacts(f.mask,f.support,f.uses+0x01,f.appdepth,f.leveldependent)
+
+function addnode!(e::ExportEnv,id,n)
+    if n.tag == App
+        facts = applicationfacts!(e,n.a,n.b)
+        appendid!(e.nodes,e.termids,id,withflags(applicationnode(e,n.a,n.b),facts))
+        return
     end
-    f
+    facts = nodefacts(e,n)
+    push!(e.facts,facts)
+    appendid!(e.nodes,e.termids,id,withflags(n,facts))
 end
+function decodeconst(e::ExportEnv,d)
+    us = Int32[level(e,x) for x in d["us"]]
+    i = levelsid(e, us)
+    Node(ConstTerm, name(e, d["name"]), i)
+end
+
 function decodeexpr(e::ExportEnv, r)
     if haskey(r, "app")
         d = r["app"]
         Node(App, term(e, d["fn"]), term(e, d["arg"]))
     elseif haskey(r, "const")
-        d = r["const"]
-        us = Int32[level(e,x) for x in d["us"]]
-        i = get!(e.argids, us) do
-            push!(e.arguments, us)
-            Int32(length(e.arguments))
-        end
-        Node(ConstTerm, name(e, d["name"]), i)
+        decodeconst(e,r["const"])
     elseif haskey(r, "forallE") || haskey(r, "lam")
         pi = haskey(r, "forallE")
         d = r[pi ? "forallE" : "lam"]
         name(e, d["name"])
         Node(pi ? Pi : Lam, term(e, d["type"]), term(e, d["body"]))
-    elseif haskey(r, "bvar")
+    else
+        decodeotherexpr(e,r)
+    end
+end
+
+function decodeliteral(e::ExportEnv,r)
+    num = haskey(r, "natVal")
+    push!(e.literals, r[num ? "natVal" : "strVal"])
+    Node(num ? NatLit : StrLit, length(e.literals))
+end
+
+function decodeotherexpr(e::ExportEnv,r)
+    if haskey(r, "bvar")
         Node(Bound, nat(r["bvar"]))
     elseif haskey(r, "sort")
         Node(SortTerm, level(e, r["sort"]))
@@ -118,9 +135,7 @@ function decodeexpr(e::ExportEnv, r)
         d = r["proj"]
         Node(Proj, name(e,d["typeName"]), nat(d["idx"]), term(e,d["struct"]))
     elseif haskey(r, "natVal") || haskey(r, "strVal")
-        num = haskey(r, "natVal")
-        push!(e.literals, r[num ? "natVal" : "strVal"])
-        Node(num ? NatLit : StrLit, length(e.literals))
+        decodeliteral(e,r)
     elseif haskey(r, "mdata")
         Node(Annot, term(e,r["mdata"]["expr"]))
     else
@@ -128,12 +143,23 @@ function decodeexpr(e::ExportEnv, r)
     end
 end
 function addname!(e::ExportEnv,raw,parent,part)
-    key = (name(e,parent),part)
-    id = get!(e.parts,key,Int32(length(e.names)+1))
+    parentid = name(e,parent)
+    id = part isa String ? internname!(e.parts,parentid,part) : internnumber!(e.parts,parentid,part)
     appendid!(e.names,e.nameids,raw,id)
-    push!(e.components,key)
-    push!(e.proofargs,0)
 end
+function addlevel!(e::ExportEnv,r)
+    u = if haskey(r, "succ")
+        universe!(e.universes, LSucc, level(e,r["succ"]))
+    elseif haskey(r, "param")
+        universe!(e.universes, LParam, name(e,r["param"]))
+    else
+        mx = haskey(r, "max")
+        a, b = r[mx ? "max" : "imax"]
+        universe!(e.universes, mx ? LMax : LIMax, level(e,a), level(e,b))
+    end
+    appendid!(e.levels,e.levelids,r["il"],u)
+end
+
 function record!(f, e, r)
     if haskey(r, "ie")
         addnode!(e,r["ie"],decodeexpr(e,r))
@@ -144,16 +170,7 @@ function record!(f, e, r)
         numeric && part < 0 && reject("negative name component")
         addname!(e,r["in"],d["pre"],part)
     elseif haskey(r, "il")
-        u = if haskey(r, "succ")
-            universe!(e.universes, LSucc, level(e,r["succ"]))
-        elseif haskey(r, "param")
-            universe!(e.universes, LParam, name(e,r["param"]))
-        else
-            mx = haskey(r, "max")
-            a, b = r[mx ? "max" : "imax"]
-            universe!(e.universes, mx ? LMax : LIMax, level(e,a), level(e,b))
-        end
-        appendid!(e.levels,e.levelids,r["il"],u)
+        addlevel!(e,r)
     else
         length(r) == 1 || reject("ambiguous declaration")
         kind = first(keys(r))
@@ -161,60 +178,111 @@ function record!(f, e, r)
     end
 end
 
-# Let libc dispatch the newline search to its CPU-specific SIMD implementation.
-@inline function findnewline(chunk,start)
-    GC.@preserve chunk begin
-        ptr = pointer(chunk,start)
-        found = ccall(:memchr,Ptr{UInt8},(Ptr{UInt8},Cint,Csize_t),
-                      ptr,10,sizeof(chunk)-start+1)
-        found == C_NULL ? 0 : start + Int(found-ptr)
-    end
-end
-skipcompact(_,_) = 0
-# A record can cross any number of blocks, including inside a UTF-8 codepoint.
-function eachrecord(f, io, newline::F=findnewline, compact::G=skipcompact) where {F,G}
-    carry = IOBuffer()
-    while !eof(io)
-        chunk = if io isa IOStream
-            # String takes ownership of this buffer after readbytes! fills it.
-            buf = Base.StringVector(1 << 20)
-            n = readbytes!(io,buf)
-            String(resize!(buf,n))
-        else
-            String(read(io,1 << 20))
-        end
-        start = 1
-        while start <= sizeof(chunk)
-            if position(carry) == 0
-                after = compact(chunk,start)
-                if after != 0
-                    start = after
-                    continue
-                end
-            end
-            stop = newline(chunk,start)
-            if stop == 0
-                write(carry, @view codeunits(chunk)[start:end])
-                break
-            elseif position(carry) > 0
-                write(carry, @view codeunits(chunk)[start:stop-1])
-                f(String(take!(carry)))
-            else
-                f(SubString(chunk,start,prevind(chunk,stop)))
-            end
-            start = stop+1
-        end
-    end
-    position(carry) > 0 && f(String(take!(carry)))
-    nothing
-end
-
 function exportobject(value)
     value isa Dict{String,Any} || reject("expected a JSON object")
     return value
 end
 
-function readexport(f, io::IO, newline::F=findnewline) where F
+# Rethrow `err` as the verdict of a record at `line`; other exceptions pass
+# through unchanged.
+function located(err,line::Int)
+    err isa Verdict && return Verdict(err.code, "line $line: $(err.message)")
+    err isa Union{KeyError,ArgumentError,TypeError,InexactError,BoundsError} &&
+        return Verdict(1, "line $line: malformed export ($(sprint(showerror,err)))")
+    err
+end
+
+# Records the compact matchers decline, decoded generically from a copy.
+@noinline function slowrecord!(f::F,e::ExportEnv,buf::Vector{UInt8},p::Int,line::Int)::Int where F
+    stop = findnewline(buf,p)
+    try
+        if !GC.@preserve(buf, fastdeclaration!(f,e,pointer(buf),p))
+            text = GC.@preserve buf unsafe_string(pointer(buf,p),stop-p)
+            record!(f,e,exportobject(readjson(text)))
+        end
+    catch err
+        converted = located(err,line)
+        converted === err ? rethrow() : throw(converted)
+    end
+    stop+1
+end
+
+# Import the complete records buf[1:last], where buf[last] is a newline, and
+# return the number of the last line. The buffer must be readable for 64
+# bytes past `last`, which no matcher accepts as part of a record.
+function importblock!(f::F,e::ExportEnv,buf::Vector{UInt8},last::Int,line::Int)::Int where F
+    GC.@preserve buf begin
+        base = pointer(buf)
+        p = 1
+        while p <= last
+            line += 1
+            q = fastrecord!(e,base,p)
+            p = q != 0 ? q : slowrecord!(f,e,buf,p,line)
+        end
+    end
+    line
+end
+
+const BLOCK = 1 << 20
+const BLOCK_PAD = 64
+
+# Read into buf[have+1:end-BLOCK_PAD] and return the byte count, zero at the end.
+function fillblock!(io::IO,buf::Vector{UInt8},have::Int)::Int
+    room = length(buf) - BLOCK_PAD - have
+    GC.@preserve buf begin
+        readbytes!(io,unsafe_wrap(Vector{UInt8},pointer(buf,have+1),room),room)
+    end
+end
+
+# The position of the first newline at or after `start`, or zero.
+function findnewline(buf::Vector{UInt8},start::Int)::Int
+    GC.@preserve buf begin
+        ptr = pointer(buf,start)
+        found = ccall(:memchr,Ptr{UInt8},(Ptr{UInt8},Cint,Csize_t),ptr,10,length(buf)-start+1)
+        found == C_NULL ? 0 : start + Int(found-ptr)
+    end
+end
+# The position of the last newline in buf[1:total], or zero.
+function lastnewline(buf::Vector{UInt8},total::Int)::Int
+    while total > 0 && @inbounds(buf[total]) != 0x0a
+        total -= 1
+    end
+    total
+end
+
+# Records can cross blocks and a record can exceed a block: the bytes after the
+# last newline move to the front, and the buffer grows when it holds no newline.
+function importblocks!(f::F,e::ExportEnv,io::IO,line::Int) where F
+    buf = Vector{UInt8}(undef,BLOCK+BLOCK_PAD)
+    have = 0
+    while true
+        have == length(buf) - BLOCK_PAD && resize!(buf,2*length(buf)-BLOCK_PAD)
+        got = fillblock!(io,buf,have)
+        if got == 0
+            have > 0 && (buf[have+1] = 0x0a; importblock!(f,e,buf,have+1,line))
+            return
+        end
+        total = have + got
+        last = lastnewline(buf,total)
+        last != 0 && (line = importblock!(f,e,buf,last,line))
+        have = total - last
+        have > 0 && last != 0 && GC.@preserve buf unsafe_copyto!(pointer(buf),pointer(buf,last+1),have)
+    end
+end
+
+function readheader!(io::IO)
+    try
+        header = exportobject(readjson(readline(io)))
+        meta = exportobject(header["meta"])
+        format = exportobject(meta["format"])
+        format["version"] == "3.1.0" || decline("unsupported export version")
+    catch err
+        converted = located(err,1)
+        converted === err ? rethrow() : throw(converted)
+    end
+end
+
+function readexport(f::F, io::IO) where F
     size = if io isa IOStream
         info = stat(io)
         isfile(info) ? info.size - position(io) : 0
@@ -223,38 +291,16 @@ function readexport(f, io::IO, newline::F=findnewline) where F
     else
         0
     end
-    large = size > 1 << 30
-    e = large ? ExportEnv(
-        applications=fill(nothing,131072),
-        valuedomains=ValueTypes(65536),
-        openvalues=CaptureCache(32768),
-        openthunks=CaptureCache(32768),
-        opentypes=CaptureCache(32768),
-    ) : ExportEnv()
+    e = ExportEnv()
     eof(io) && reject("empty export")
-    line = Ref(1)
-    try
-        header = exportobject(readjson(readline(io)))
-        meta = exportobject(header["meta"])
-        format = exportobject(meta["format"])
-        format["version"] == "3.1.0" || decline("unsupported export version")
-        # Large file imports benefit from reserving the parallel expression
-        # arrays up front. Bound the reservation even for sparse input.
-        cap = large && io isa IOStream ? 1 << 27 : 1 << 23
-        hint = clamp(size ÷ 56,0,cap)
-        for array in (e.nodes,e.facts)
-            sizehint!(array,hint)
-        end
-        compact = (chunk,start) -> fastapprecord!(e,line,chunk,start)
-        eachrecord(io,newline,compact) do s
-            line[] += 1
-            fastrecord!(e, s) || record!(f, e, exportobject(readjson(s)))
-        end
-    catch err
-        err isa Verdict && throw(Verdict(err.code, "line $(line[]): $(err.message)"))
-        err isa Union{KeyError,ArgumentError,TypeError,InexactError,BoundsError} &&
-            reject("line $(line[]): malformed export ($(sprint(showerror,err)))")
-        rethrow()
+    readheader!(io)
+    # Large file imports benefit from reserving the parallel expression
+    # arrays up front. Bound the reservation even for sparse input.
+    cap = io isa IOStream ? 1 << 27 : 1 << 23
+    hint = clamp(size ÷ 56,0,cap)
+    for array in (e.nodes,e.facts)
+        sizehint!(array,hint)
     end
+    importblocks!(f,e,io,1)
     e
 end

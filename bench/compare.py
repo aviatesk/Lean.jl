@@ -58,6 +58,7 @@ def main():
     parser.add_argument("--max-ratio", type=float)
     args = parser.parse_args()
     target = args.max_ratio
+    strict = target is None and args.metric == "instructions"
     if target is None:
         target = 1.0 if args.metric == "instructions" else 1.2
     if args.runs < 1 or not math.isfinite(target) or target <= 0:
@@ -91,7 +92,10 @@ def main():
         else:
             print(f"{name} median: {median:.3f} CPU s")
     ratio = medians["Lean.jl"] / medians["nano-lean"]
-    print(f"median {args.metric} ratio {ratio:.3f}, target <= {target:.3f}")
+    relation = "<" if strict else "<="
+    print(f"median {args.metric} ratio {ratio:.3f}, target {relation} {target:.3f}")
+    if strict:
+        return int(medians["Lean.jl"] >= medians["nano-lean"])
     return int(ratio > target)
 
 

@@ -1,7 +1,7 @@
 # Lean.jl
 
 Lean.jl is a Lean kernel checker written in Julia. It checks declarations from
-`leanexport` NDJSON using normalization by evaluation with lazy arguments.
+`leanexport` NDJSON using normalization by evaluation.
 
 It has checked the complete Lean 4.36.0 Init, Std, and Mathlib exports. In one
 single-core run, it checked Mathlib's 721,845 declaration groups in 3 minutes
@@ -9,7 +9,8 @@ and 56 seconds, including Julia startup and JIT compilation.
 
 ## Quick start
 
-Use Julia and the Lean 4.36.0 toolchain with `leanexport` (NDJSON format 3.1.0).
+Use Julia 1.11 or newer and the Lean 4.36.0 toolchain with `leanexport`
+(NDJSON format 3.1.0).
 On Linux, `nix develop` provides Julia, elan, Python, and perf.
 
 ```sh
@@ -26,7 +27,8 @@ julia> Lean.check("Init.ndjson")
 `Lean.check` returns the number of declaration groups checked and throws
 `Lean.Verdict` for rejected or unsupported exports. It also accepts an open
 `IO` stream, which remains open after the call. Use `?Lean.check` for details.
-Lean loads from source and compiles methods as needed in the current session.
+The first import builds a package image with native code for common checking paths.
+Julia compiles any remaining specializations as needed.
 
 ```sh
 julia --project=. bin/check.jl Init.ndjson
@@ -75,21 +77,27 @@ the same model and maximum frequency.
 Earlier measurements with a populated Julia package cache are available in
 [the previous benchmark revision](https://github.com/tani/Lean.jl/blob/99aa8e5/README.md#single-thread-benchmarks).
 
-The instruction comparison used one fresh process per checker on the same
-ARM64 core, with Julia 1.13.4 and nano-lean 0.4.4.
+The instruction comparison checked the complete Mathlib export in two fresh
+processes pinned to the same ARM64 core. Lean.jl used Julia 1.14.0-beta2 with its
+package image built before measurement. nano-lean 0.4.6 was built with its
+profile-guided `scripts/pgo.sh` and ran with its cache disabled. Both checks
+succeeded.
 
-| Export | Lean.jl instructions (billions) | nano-lean instructions (billions) |
-| --- | ---: | ---: |
-| Init | 192.3 | 25.5 |
-| Std | 241.7 | 39.1 |
-| Mathlib | 2011.8 | 414.2 |
+| Checker | Retired user-space instructions |
+| --- | ---: |
+| Lean.jl | 329,348,179,283 |
+| nano-lean | 338,468,934,095 |
 
 ## Development
 
 ```sh
+julia --startup-file=no scripts/check_style.jl
 julia --project=. -e 'using Pkg; Pkg.test()'
 julia --project=. bench/profile.jl declarations Std.ndjson
 ```
+
+The standalone style checker reports 20–16–120 violations with file and line
+numbers. `Pkg.test()` runs the same check.
 
 Parallel verification is available for development. Each worker checks
 declaration types and transparent definitions, and the workers divide the
@@ -104,11 +112,14 @@ julia --threads=4 --project=. bin/check.jl --jobs 4 Mathlib.ndjson
 
 Use the regular single-threaded command for performance measurements.
 
-On Linux, compare retired user-space instructions for the same export on one
-core. Each run includes process startup, JIT compilation, and verification.
-The instruction comparison defaults to a target ratio of 1.0 against nano-lean.
+On Linux with Julia 1.14, compare retired user-space instructions for the same
+export on one core. Build the package image once before measuring. Each timed
+run includes startup, package loading, any remaining JIT compilation, and checking.
+By default, the instruction comparison passes only if Lean.jl uses strictly
+fewer instructions than nano-lean.
 
 ```sh
+julia --startup-file=no --threads=1 --project=. -e 'using Lean'
 python3 bench/compare.py Mathlib.ndjson --metric instructions --cpu 0 --nano /path/to/nl-fast
 ```
 

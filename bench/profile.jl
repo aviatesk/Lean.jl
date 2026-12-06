@@ -1,33 +1,34 @@
 using Lean, Profile
 
-function allocations(path, typename=nothing)
-    Profile.Allocs.clear()
-    rate = 0.00005
-    Profile.Allocs.@profile sample_rate=rate Lean.check(path)
-    src = dirname(pathof(Lean))
-    if !isnothing(typename)
-        callers = Dict{String,Int}()
-        for sample in Profile.Allocs.fetch().allocs
-            string(sample.type) == typename || continue
-            stack = String[]
-            for frame in sample.stacktrace
-                dirname(String(frame.file)) == src || continue
-                location = string(frame.func,"@",basename(String(frame.file)),":",frame.line)
-                !isempty(stack) && last(stack) == location && continue
-                push!(stack,location)
-                length(stack) == 10 && break
-            end
-            isempty(stack) && continue
-            chain = join(stack," <- ")
-            callers[chain] = get(callers,chain,0) + 1
-        end
-        println("samples\tkernel call path (innermost first)")
-        for (chain,count) in Iterators.take(sort!(collect(callers),by=last,rev=true),30)
-            println(count,'\t',chain)
-        end
-        println("matched samples = ",sum(values(callers);init=0))
-        return
+function allocationstack(sample, src)
+    stack = String[]
+    for frame in sample.stacktrace
+        dirname(String(frame.file)) == src || continue
+        location = string(frame.func,"@",basename(String(frame.file)),":",frame.line)
+        !isempty(stack) && last(stack) == location && continue
+        push!(stack,location)
+        length(stack) == 10 && break
     end
+    return stack
+end
+
+function allocationcallers(src, typename)
+    callers = Dict{String,Int}()
+    for sample in Profile.Allocs.fetch().allocs
+        string(sample.type) == typename || continue
+        stack = allocationstack(sample, src)
+        isempty(stack) && continue
+        chain = join(stack," <- ")
+        callers[chain] = get(callers,chain,0) + 1
+    end
+    println("samples\tkernel call path (innermost first)")
+    for (chain,count) in Iterators.take(sort!(collect(callers),by=last,rev=true),30)
+        println(count,'\t',chain)
+    end
+    println("matched samples = ",sum(values(callers);init=0))
+end
+
+function allocationrows(src, rate)
     rows = Dict{Tuple{String,Int,String},Tuple{Int,Int}}()
     for sample in Profile.Allocs.fetch().allocs
         i = findfirst(frame->dirname(String(frame.file)) == src,sample.stacktrace)
@@ -43,6 +44,15 @@ function allocations(path, typename=nothing)
     end
 end
 
+function allocations(path, typename=nothing)
+    Profile.Allocs.clear()
+    rate = 0.00005
+    Profile.Allocs.@profile sample_rate=rate Lean.check(path)
+    src = dirname(pathof(Lean))
+    isnothing(typename) ? allocationrows(src, rate) : allocationcallers(src, typename)
+    return nothing
+end
+
 function declarations(path)
     samples = Tuple{Int64,Int,Int32}[]
     env = open(path) do io
@@ -51,7 +61,7 @@ function declarations(path)
             bytes = @allocated Lean.checkgroup!(env,kind,data)
             elapsed = ccall(:clock,Clong,()) - start
             id = kind == "inductive" ? first(Lean.groupnames(env,kind,data)) :
-                                       Lean.name(env,data["name"])
+                Lean.name(env,Lean.declname(data))
             push!(samples,(elapsed,bytes,id))
         end
     end

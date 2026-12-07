@@ -1,8 +1,5 @@
 module Lean
 
-# The checker is compiled at the highest optimization level whatever the session default.
-Base.Experimental.@optlevel 3
-
 using TOML: TOML
 using SHA: sha256
 

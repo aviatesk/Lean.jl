@@ -1,7 +1,10 @@
 # Local runtimes and benchmark workspaces
+# Package depot that JULIA_DEPOT_PATH points at in this workspace
 /.julia-runtime/
 /.julia/
 /.bench/
+/.depot/
+/tmp/
 /out/
 /build/
 /result

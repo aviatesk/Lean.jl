@@ -50,12 +50,11 @@ deprecations, and zero errors. Resolve diagnostics at their source rather than
 suppressing them globally (for example with `--warn-overwrite=no` or
 `--depwarn=no`).
 
-Check the code with [JETLS](https://github.com/aviatesk/JETLS.jl). Install
-its CLI with `julia -e 'using Pkg; Pkg.Apps.add(url="https://github.com/aviatesk/JETLS.jl")'`
-(the app lands in `~/.julia/bin`) and run it from the repository root:
+Check the code with [JETLS](https://github.com/aviatesk/JETLS.jl), pinned in
+the workspace's `tools` project, from the repository root:
 
 ```sh
-jetls check .
+julia --project=tools tools/jetls.jl
 ```
 
 It must report zero warnings. Inference warnings such as a possible

@@ -1,6 +1,6 @@
 using Test
 
-include(joinpath(@__DIR__, "..", "scripts", "check_style.jl"))
+include(joinpath(@__DIR__, "..", "tools", "check_style.jl"))
 
 style_rules(source) = [(v.line, v.rule) for v in StyleCheck.check_source(source, "fixture.jl")]
 style_function(n) = join(["function f()"; fill("    x = 1", n - 2); "end"], "\n")

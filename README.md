@@ -95,21 +95,24 @@ succeeded.
 ### Tests and style
 
 ```sh
-julia --startup-file=no scripts/check_style.jl
+julia --startup-file=no tools/check_style.jl
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
 The standalone style checker reports 20–16–120 violations with file and line
 numbers. `Pkg.test()` runs the same check.
 
-### Formatting
+### Formatting and JETLS
 
-Format Julia sources with the development-only JuliaFormatter environment.
-Add `--check` to check formatting without writing files.
+The root project is a Julia workspace. Its `tools` project holds the
+development tools, JuliaFormatter and JETLS, and shares the root
+`Manifest.toml`. Format the Julia sources (add `--check` to check without
+writing files) and report JETLS diagnostics:
 
 ```sh
-julia --project=tools/formatter -e 'using Pkg; Pkg.instantiate()'
-julia --project=tools/formatter tools/formatter/format.jl
+julia --project=tools -e 'using Pkg; Pkg.instantiate()'
+julia --project=tools tools/format.jl
+julia --project=tools tools/jetls.jl
 ```
 
 ### Lean Kernel Arena

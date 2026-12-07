@@ -12,21 +12,32 @@ orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) :
     key = orderedpair(t, s)
     h = keyhash(key)
     known = getflag(e, Val(:verdicts), key, h)
-    known >= 0 && return known == 1
+    if known >= 0
+        return known == 1
+    end
     tick!(e)
     e.samefuel = SAME_FUEL
     r = same(e, t, s) || defeqcore(e, t, s)
     keep = r || !islambda(e, t) && !islambda(e, s)
-    keep && !e.nomemo && putflag!(e, Val(:verdicts), key, h, r)
-    r
+    if keep && !e.nomemo
+        putflag!(e, Val(:verdicts), key, h, r)
+    end
+    return r
 end
-samelevels(e::ExportEnv, a::Int32, b::Int32) = a == b || unequallists(e, a, b)
+function samelevels(e::ExportEnv, a::Int32, b::Int32)
+    return a == b || unequallists(e, a, b)
+end
 @noinline unequallists(e::ExportEnv, a::Int32, b::Int32) = samelevels(e, levellist(e, a), levellist(e, b))
-samelevels(e::ExportEnv, a::Vector{Int32}, b::Vector{Int32}) =
-    length(a) == length(b) && all(i -> ueq(e.universes, a[i], b[i]), eachindex(a))
-sameconst(e::ExportEnv, a::Rec, b::Rec) = a.a == b.a && samelevels(e, a.b, b.b)
+function samelevels(e::ExportEnv, a::Vector{Int32}, b::Vector{Int32})
+    return length(a) == length(b) && all(i -> ueq(e.universes, a[i], b[i]), eachindex(a))
+end
+function sameconst(e::ExportEnv, a::Rec, b::Rec)
+    return a.a == b.a && samelevels(e, a.b, b.b)
+end
 # Level and literal comparisons that need tables run out of line.
-samelevel(e::ExportEnv, a::Int32, b::Int32) = a == b || levelsequal(e, a, b)
+function samelevel(e::ExportEnv, a::Int32, b::Int32)
+    return a == b || levelsequal(e, a, b)
+end
 @noinline levelsequal(e::ExportEnv, a::Int32, b::Int32) = ueq(e.universes, a, b)
 @noinline sameliteral(e::ExportEnv, a::Value, b::Value) = literal(e, a) == literal(e, b)
 # Numerals of either representation with the same number.
@@ -34,114 +45,285 @@ samelevel(e::ExportEnv, a::Int32, b::Int32) = a == b || levelsequal(e, a, b)
 
 # Bounded structural equality. False means unknown.
 function same(e::ExportEnv, a::Value, b::Value)::Bool
-    a == b && return true
-    e.samefuel <= 0 && return false
+    if a == b
+        return true
+    end
+    if e.samefuel <= 0
+        return false
+    end
     e.samefuel -= 1
     ra, rb = rec(e, a), rec(e, b)
     k = ra.kind
-    k == rb.kind || return samenat(e, a, b)
-    k == KAPP && return @samespine(e, ra, rb)
-    k == KCONST && return sameconst(e, ra, rb)
-    k == KSORT && return samelevel(e, ra.a, rb.a)
-    k in (KNAT, KBIGNAT) && return samenat(e, a, b)
-    k == KSTR && return sameliteral(e, a, b)
-    k == KPROJ && return ra.a == rb.a && ra.b == rb.b && same(e, Value(ra.c), Value(rb.c))
-    k == KBINDER && return @samebinder(e, ra, rb)
-    k == KDELAYED && return ra.a == rb.a && ra.d == rb.d && sameenv(e, Env(ra.c), Env(rb.c))
-    false
+    if !(k == rb.kind)
+        return samenat(e, a, b)
+    end
+    return samekind(e, a, b, ra, rb, k)
+end
+@inline function samekind(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
+    if k == KAPP
+        return @samespine(e, ra, rb)
+    end
+    if k == KCONST
+        return sameconst(e, ra, rb)
+    end
+    if k == KSORT
+        return samelevel(e, ra.a, rb.a)
+    end
+    if k in (KNAT, KBIGNAT)
+        return samenat(e, a, b)
+    end
+    return samelit(e, a, b, ra, rb, k)
+end
+@inline function samelit(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
+    if k == KSTR
+        return sameliteral(e, a, b)
+    end
+    if k == KPROJ
+        return ra.a == rb.a && ra.b == rb.b && same(e, Value(ra.c), Value(rb.c))
+    end
+    if k == KBINDER
+        return @samebinder(e, ra, rb)
+    end
+    if k == KDELAYED
+        return ra.a == rb.a && ra.d == rb.d && sameenv(e, Env(ra.c), Env(rb.c))
+    end
+    return false
 end
 function sameenv(e::ExportEnv, a::Env, b::Env)::Bool
     while a != b
-        !isempty(a) && !isempty(b) || return false
+        if !(!isempty(a) && !isempty(b))
+            return false
+        end
         ra, rb = envrec(e, a), envrec(e, b)
-        ra.head == rb.head || same(e, ra.head, rb.head) || return false
+        if !(ra.head == rb.head || same(e, ra.head, rb.head))
+            return false
+        end
         a, b = ra.tail, rb.tail
     end
-    true
+    return true
 end
 
 function defeqcore(e::ExportEnv, t::Value, s::Value)::Bool
     q = quick(e, t, s)
-    q >= 0 && return q == 1
-    sameheadprobe(e, t, s) && return true
+    if q >= 0
+        return q == 1
+    end
+    if e.projectionretry && e.probefuel > 1 && projectionfirst(e, t, s)
+        return true
+    end
+    if sameheadprobe(e, t, s)
+        return true
+    end
     if !typeformer(e, t)
         p = proofirrelevant(e, t, s)
-        p >= 0 && return p == 1
+        if p >= 0
+            return p == 1
+        end
     end
+    return defeqreduced(e, t, s)
+end
+function defeqreduced(e::ExportEnv, t::Value, s::Value)::Bool
     tn, sn = whnfcore(e, t), whnfcore(e, s)
     if tn != t || sn != s
         q = quick(e, tn, sn)
-        q >= 0 && return q == 1
+        if q >= 0
+            return q == 1
+        end
     end
     code, ts, ss = lazydelta(e, tn, sn)
-    code == STUCK || return code == SETTLED_EQUAL
-    defeqstuck(e, ts, ss)
+    if !(code == STUCK)
+        return code == SETTLED_EQUAL
+    end
+    return defeqstuck(e, ts, ss)
 end
 # `lazydelta` passes forms already reduced by `whnfcore`.
 function defeqstuck(e::ExportEnv, t::Value, s::Value)::Bool
     rt, rs = rec(e, t), rec(e, s)
     if rt.kind == KCONST && rs.kind == KCONST
-        sameconst(e, rt, rs) && return true
+        if sameconst(e, rt, rs)
+            return true
+        end
     elseif rt.kind == KPROJ && rs.kind == KPROJ
-        rt.a == rs.a && rt.b == rs.b && @defeq(e, Value(rt.c), Value(rs.c)) && return true
+        if rt.a == rs.a && rt.b == rs.b && @defeq(e, Value(rt.c), Value(rs.c))
+            return true
+        end
     end
-    (@defeqapp(e, t, s) || eta(e, t, s) || eta(e, s, t) || etastruct(e, t, s) || etastruct(e, s, t)) && return true
+    if (@defeqapp(e, t, s) || eta(e, t, s) || eta(e, s, t) || etastruct(e, t, s) || etastruct(e, s, t))
+        return true
+    end
     r = stringexpand(e, t, s)
-    r >= 0 && return r == 1
-    unitlike(e, t, s)
+    if r >= 0
+        return r == 1
+    end
+    return unitlike(e, t, s)
 end
 # Answers of the partial tests below: -1 for unknown, else 0 or 1.
 answer(r::Bool)::Int = Int(r)
 function quick(e::ExportEnv, t::Value, s::Value)::Int
-    t == s && return 1
-    isdelayed(e, t) && return quick(e, @force(e, t), s)
-    isdelayed(e, s) && return quick(e, t, @force(e, s))
+    if t == s
+        return 1
+    end
+    if isdelayed(e, t)
+        return quick(e, @force(e, t), s)
+    end
+    if isdelayed(e, s)
+        return quick(e, t, @force(e, s))
+    end
+    return quickrec(e, t, s)
+end
+@inline function quickrec(e::ExportEnv, t::Value, s::Value)::Int
     rt, rs = rec(e, t), rec(e, s)
     k = rt.kind
-    k == KBINDER && rs.kind == KBINDER && rt.pi == rs.pi && return answer(defeqbinder(e, t, s))
-    k == rs.kind || return isnat(e, t) && isnat(e, s) ? answer(samenat(e, t, s)) : -1
-    k == KSORT && return answer(samelevel(e, rt.a, rs.a))
-    k in (KNAT, KBIGNAT) && return answer(samenat(e, t, s))
-    k == KSTR && return answer(sameliteral(e, t, s))
-    -1
+    if k == KBINDER && rs.kind == KBINDER && rt.pi == rs.pi
+        return answer(defeqbinder(e, t, s))
+    end
+    if !(k == rs.kind)
+        return (isnat(e, t) && isnat(e, s)) ? answer(samenat(e, t, s)) : -1
+    end
+    return quicklit(e, t, s, rt, rs, k)
+end
+@inline function quicklit(e::ExportEnv, t::Value, s::Value, rt::Rec, rs::Rec, k)::Int
+    if k == KSORT
+        return answer(samelevel(e, rt.a, rs.a))
+    end
+    if k in (KNAT, KBIGNAT)
+        return answer(samenat(e, t, s))
+    end
+    if k == KSTR
+        return answer(sameliteral(e, t, s))
+    end
+    return -1
 end
 function defeqbinder(e::ExportEnv, t::Value, s::Value)::Bool
     depth = e.depth
     r = defeqbinders(e, t, s)
     e.depth = depth
-    r
+    return r
 end
+
+# A syntactic alpha match can avoid entering the bodies once their domains
+# have been checked. Failure is only inconclusive: the ordinary comparison
+# still handles definitionally equal, but differently shaped, bodies.
+function alignedbinderbodies(e::ExportEnv, a::Rec, b::Rec)::Bool
+    if (e.tables === e.scratch || e.nomemo)
+        return false
+    end
+    if !(alphaactive(e))
+        return false
+    end
+    if !(a.typed == b.typed && a.d == b.d)
+        return false
+    end
+    if !alignedsupport(e, a, b)
+        return false
+    end
+    return alignedshapes(e, a, b)
+end
+function alignedsupport(e::ExportEnv, a::Rec, b::Rec)::Bool
+    if a.a == b.a
+        return true
+    end
+    fa, fb = (@inbounds e.facts[a.a]), (@inbounds e.facts[b.a])
+    return max(fa.support, fb.support) > 16
+end
+function alignedshapes(e::ExportEnv, a::Rec, b::Rec)::Bool
+    p, q = alphashapes(e, a.a, b.a)
+    if isnothing(p)
+        return false
+    end
+    if isnothing(q)
+        return false
+    end
+    if !(p.shape == q.shape && length(p.slots) == length(q.slots))
+        return false
+    end
+    return alignedcaptures(e, Env(a.c), Env(b.c), p, q)
+end
+
+# Slot zero is the binder being compared, not a captured value.
+function alignedcaptures(e::ExportEnv, ea::Env, eb::Env, p::AlphaShape, q::AlphaShape)::Bool
+    na, nb = envsize(e, ea), envsize(e, eb)
+    work = 0
+    for (i, j) in zip(p.slots, q.slots)
+        work += Int(i) + Int(j)
+        if !(work <= 16384)
+            return false
+        end
+        if !alignedslot(e, ea, eb, na, nb, i, j)
+            return false
+        end
+    end
+    return true
+end
+function alignedslot(e::ExportEnv, ea::Env, eb::Env, na, nb, i, j)::Bool
+    if iszero(i) || iszero(j)
+        return i == j
+    end
+    if !(inenv(i - 1, na) && inenv(j - 1, nb))
+        return false
+    end
+    x, y = envget(e, ea, i - 1), envget(e, eb, j - 1)
+    return x == y || same(e, x, y)
+end
+
 function defeqbinders(e::ExportEnv, t::Value, s::Value)::Bool
-    while isbinder(e, t) && isbinder(e, s) && rec(e, t).pi == rec(e, s).pi
+    while bothbinders(e, t, s)
         rt, rs = rec(e, t), rec(e, s)
         td, sd = @force(e, Value(rt.b)), @force(e, Value(rs.b))
-        td == sd || @defeq(e, td, sd) || return false
-        rt.a == rs.a && rt.typed == rs.typed && rt.d == rs.d && rt.c == rs.c && return true
-        reads = readszero(e.nodes[rt.a]) || readszero(e.nodes[rs.a])
-        x = reads ? binderlocal(e, sd) : UNUSED
+        if !(td == sd || @defeq(e, td, sd))
+            return false
+        end
+        if samebinderbodies(e, rt, rs)
+            return true
+        end
+        x = binderfresh(e, rt, rs, sd)
         e.depth += 1
         t, s = enter(e, t, x), enter(e, s, x)
     end
     @defeq(e, t, s)
 end
+bothbinders(e::ExportEnv, t::Value, s::Value)::Bool = isbinder(e, t) && isbinder(e, s) && rec(e, t).pi == rec(e, s).pi
+@inline function samebinderbodies(e::ExportEnv, rt::Rec, rs::Rec)::Bool
+    if rt.a == rs.a && rt.typed == rs.typed && rt.d == rs.d && rt.c == rs.c
+        return true
+    end
+    return alignedbinderbodies(e, rt, rs)
+end
+function binderfresh(e::ExportEnv, rt::Rec, rs::Rec, sd::Value)::Value
+    reads = readszero(e.nodes[rt.a]) || readszero(e.nodes[rs.a])
+    return reads ? binderlocal(e, sd) : UNUSED
+end
 
 # Whether the head's declared type shows `v` is a type, hence not a proof.
 function typeformer(e::ExportEnv, v::Value)::Bool
     k = kind(e, v)
-    k in (KSORT, KNAT, KBIGNAT, KSTR) && return true
-    k == KBINDER && return rec(e, v).pi
+    if k in (KSORT, KNAT, KBIGNAT, KSTR)
+        return true
+    end
+    if k == KBINDER
+        return rec(e, v).pi
+    end
+    return typeformerdecl(e, v, k)
+end
+function typeformerdecl(e::ExportEnv, v::Value, k)::Bool
     head = headval(e, v)
-    isconst(e, head) || return false
+    if !(isconst(e, head))
+        return false
+    end
     d = get(e.declarations, constname(e, head), nothing)
-    isnothing(d) && return false
+    if isnothing(d)
+        return false
+    end
     id = d.ty
-    for _ = 1:(k == KAPP ? nargs(e, v) : 0)
+    for _ in 1:(k == KAPP ? nargs(e, v) : 0)
         n = e.nodes[id]
-        n.tag == Pi || return false
+        if !(n.tag == Pi)
+            return false
+        end
         id = n.b
     end
     # A term whose type is any sort, including Prop itself, is not a proof.
-    e.nodes[id].tag == SortTerm || positivetype(e, id)
+    return e.nodes[id].tag == SortTerm || positivetype(e, id)
 end
 # Whether the type expression `id` applies a constant whose result is a sort above Prop, so its terms are data.
 function positivetype(e::ExportEnv, id::Int32)::Bool
@@ -151,69 +333,168 @@ function positivetype(e::ExportEnv, id::Int32)::Bool
         k += 1
         n = e.nodes[n.a]
     end
-    n.tag == ConstTerm && positivesort(e, n.a, k)
+    return n.tag == ConstTerm && positivesort(e, n.a, k)
 end
 # Whether `k` arguments to the constant `name` leave a sort above Prop.
 function positivesort(e::ExportEnv, name::Int32, k::Int)::Bool
     d = get(e.declarations, name, nothing)
-    isnothing(d) && return false
+    if isnothing(d)
+        return false
+    end
     ty = d.ty
-    for _ = 1:k
+    for _ in 1:k
         m = e.nodes[ty]
-        m.tag == Pi || return false
+        if !(m.tag == Pi)
+            return false
+        end
         ty = m.b
     end
     m = e.nodes[ty]
-    m.tag == SortTerm && positivelevel(e, m.a)
+    return m.tag == SortTerm && positivelevel(e, m.a)
 end
 function positivelevel(e::ExportEnv, id::Int32)::Bool
     n = e.universes.nodes[id]
-    n.tag == LSucc || (n.tag == LMax && (positivelevel(e, n.a) || positivelevel(e, n.b))) ||
-        (n.tag == LIMax && positivelevel(e, n.b))
+    return n.tag == LSucc ||
+           (n.tag == LMax && (positivelevel(e, n.a) || positivelevel(e, n.b))) ||
+           (n.tag == LIMax && positivelevel(e, n.b))
 end
 function proofirrelevant(e::ExportEnv, t::Value, s::Value)::Int
     tt = valuetype(e, t)
-    isprop(e, tt) || return -1
-    answer(@defeq(e, tt, valuetype(e, s)))
+    if !(isprop(e, tt))
+        return -1
+    end
+    return answer(@defeq(e, tt, valuetype(e, s)))
+end
+
+# Inside an existing bounded probe, compare selected fields before the
+# arguments of their common projection wrapper. A failed attempt is unknown.
+function projectionfirst(e::ExportEnv, t::Value, s::Value)::Bool
+    if e.fuel <= 1 || !(projectionwrapper(e, t, s))
+        return false
+    end
+    return projectionprobe(e, t, s)
+end
+function projectionprobe(e::ExportEnv, t::Value, s::Value)::Bool
+    # Reserve the enclosing probe's remaining steps for its original
+    # congruence comparison if projection reduction cannot settle the pair.
+    outer, credit, depth = e.fuel, e.probefuel, e.depth
+    stack, exprs = length(e.stack), length(e.exprstack)
+    budget = min(outer - 1, 512)
+    e.fuel, e.probefuel = budget, min(credit - 1, 8)
+    try
+        return projectioncompare(e, t, s)
+    catch err
+        if !(err isa ProbeExhausted)
+            rethrow()
+        end
+        truncate!(e.stack, stack)
+        truncate!(e.exprstack, exprs)
+        return false
+    finally
+        e.fuel = outer - (budget - e.fuel)
+        e.probefuel, e.depth = credit, depth
+    end
+end
+function projectioncompare(e::ExportEnv, t::Value, s::Value)::Bool
+    u, v = unfold(e, t), unfold(e, s)
+    if isnone(u) || isnone(v) || !(kind(e, u) == KPROJ || kind(e, v) == KPROJ)
+        return false
+    end
+    a, b = whnfcore(e, u), whnfcore(e, v)
+    if a == t && b == s
+        return false
+    end
+    return a == b || defeqdistinct(e, a, b)
+end
+function projectionwrapper(e::ExportEnv, t::Value, s::Value)::Bool
+    if !(isapp(e, t) && isapp(e, s) && sameheadconsts(e, t, s))
+        return false
+    end
+    name = constname(e, apphead(e, t))
+    d = get(e.declarations, name, nothing)
+    if isnothing(d) || unreadable(e, name, d)
+        return false
+    end
+    id, _ = leadinglambdas(e, d.body, nargs(e, t))
+    return e.nodes[id].tag == Proj
 end
 
 # Applications of one unfoldable constant are equal when their arguments
 # are; a bounded probe tries that before unfolding.
 function sameheadprobe(e::ExportEnv, t::Value, s::Value)::Bool
-    isapp(e, t) && isapp(e, s) || return false
-    nargs(e, t) == nargs(e, s) || return false
+    if !(isapp(e, t) && isapp(e, s))
+        return false
+    end
+    if !(nargs(e, t) == nargs(e, s))
+        return false
+    end
+    if !sameheadconsts(e, t, s)
+        return false
+    end
+    return probeargs(e, t, s)
+end
+@inline function sameheadconsts(e::ExportEnv, t::Value, s::Value)::Bool
     th, sh = apphead(e, t), apphead(e, s)
-    isconst(e, th) && isconst(e, sh) || return false
-    constname(e, th) == constname(e, sh) || return false
-    deltaheight(e, th) >= 0 && samelevels(e, constlevels(e, th), constlevels(e, sh)) || return false
-    probeargs(e, t, s)
+    if !(isconst(e, th) && isconst(e, sh))
+        return false
+    end
+    if !(constname(e, th) == constname(e, sh))
+        return false
+    end
+    if !(deltaheight(e, th) >= 0 && samelevels(e, constlevels(e, th), constlevels(e, sh)))
+        return false
+    end
+    return true
 end
 function probeargs(e::ExportEnv, t::Value, s::Value)::Bool
     key = orderedpair(t, s)
     h = keyhash(key)
-    getflag(e, Val(:failures), key, h) >= 0 && return false
-    e.probefuel >= 0 && return @argseq(e, t, s)
+    # A previous inconclusive argument probe must not block the projection retry.
+    if !e.projectionretry && getflag(e, Val(:failures), key, h) >= 0
+        return false
+    end
+    if e.probefuel >= 0
+        return @argseq(e, t, s)
+    end
     r = probe(e, t, s)
-    r || e.nomemo || putflag!(e, Val(:failures), key, h, true)
-    r
+    if !(r || e.nomemo)
+        putflag!(e, Val(:failures), key, h, true)
+    end
+    return r
 end
+# Only an exhausted argument probe gets a second chance with projection-first.
 function probe(e::ExportEnv, t::Value, s::Value)::Bool
-    outer, depth = e.fuel, e.depth
+    r = probeattempt(e, t, s)
+    if r >= 0 || e.fuel <= 1
+        return r == 1
+    end
+    e.projectionretry = true
+    try
+        return probeattempt(e, t, s) == 1
+    finally
+        e.projectionretry = false
+    end
+end
+
+# Return -1 on exhaustion; both attempts spend fuel from the enclosing check.
+function probeattempt(e::ExportEnv, t::Value, s::Value)::Int
+    outer, depth, credit = e.fuel, e.depth, e.probefuel
     stack, exprs = length(e.stack), length(e.exprstack)
     budget = min(outer, PROBE_BUDGET)
     e.fuel, e.probefuel = budget, outer
-    r = try
-        @argseq(e, t, s)
+    try
+        return answer(@argseq(e, t, s))
     catch err
-        err isa ProbeExhausted || rethrow()
         truncate!(e.stack, stack)
         truncate!(e.exprstack, exprs)
-        false
+        if !(err isa ProbeExhausted)
+            rethrow()
+        end
+        return -1
     finally
         e.fuel = outer - (budget - e.fuel)
-        e.probefuel, e.depth = -1, depth
+        e.probefuel, e.depth = credit, depth
     end
-    r
 end
 # Only the first arguments can be skipped; the mask is stored shifted left beside a presence bit.
 const IRRELEVANT_LIMIT = 63
@@ -221,63 +502,90 @@ const IRRELEVANT_LIMIT = 63
 # of its head constant: a proof, or an argument that the unfolded body never reads.
 function irrelevantargs(e::ExportEnv, t::Value)::UInt64
     head = apphead(e, t)
-    isconst(e, head) || return UInt64(0)
+    if !(isconst(e, head))
+        return UInt64(0)
+    end
     name, count = constname(e, head), nargs(e, t)
     key = nodeword(name, Int32(count))
     h = scopehash(key)
     known = memoget(e.irrelevant, key, h)
-    iszero(known) || return known >> 1
+    if !(iszero(known))
+        return known >> 1
+    end
     mask = computeirrelevant(e, name, count)
-    memoput!(e.irrelevant, key, h, mask << 1 | UInt64(1)) && grow!(e.irrelevant)
-    mask
+    if memoput!(e.irrelevant, key, h, mask << 1 | UInt64(1))
+        grow!(e.irrelevant)
+    end
+    return mask
 end
 function computeirrelevant(e::ExportEnv, name::Int32, count::Int)::UInt64
     d = get(e.declarations, name, nothing)
-    isnothing(d) && return UInt64(0)
+    if isnothing(d)
+        return UInt64(0)
+    end
     proofs, reads = proofargs(e, d, count)
     unread = unreadargs(e, name, d, count)
-    (unread & ~comparedargs(proofs, unread, reads)) | proofs
+    return (unread & ~comparedargs(proofs, unread, reads)) | proofs
 end
 # Arguments that must still be compared so that the proofs skipped for their type have equal types: those the
 # domain of such a proof reads. A proof that is itself needed passes the requirement on to its own domain.
 function comparedargs(proofs::UInt64, unread::UInt64, reads::Vector{UInt64})::UInt64
     need = UInt64(0)
-    for i = length(reads)-1:-1:0
+    for i in (length(reads) - 1):-1:0
         bit = UInt64(1) << i
-        iszero(proofs & bit) && continue
-        (iszero(unread & bit) || !iszero(need & bit)) && (need |= reads[i+1])
+        if iszero(proofs & bit)
+            continue
+        end
+        if (iszero(unread & bit) || !iszero(need & bit))
+            (need |= reads[i + 1])
+        end
     end
-    need
+    return need
 end
 # Arguments bound by the leading lambdas of the body that no later subterm reads.
 function unreadargs(e::ExportEnv, name::Int32, d::Declaration, count::Int)::UInt64
-    d.body == 0 && return UInt64(0)
-    (haskey(e.native, name) || haskey(e.intnative, name)) && return UInt64(0)
-    id, bound = d.body, 0
-    while bound < min(count, IRRELEVANT_LIMIT) && e.nodes[id].tag == Lam
+    if unreadable(e, name, d)
+        return UInt64(0)
+    end
+    id, bound = leadinglambdas(e, d.body, min(count, IRRELEVANT_LIMIT))
+    f = e.facts[id]
+    if f.support > 64
+        return UInt64(0)
+    end
+    skip = UInt64(0)
+    for i in 0:(bound - 1)
+        if iszero((f.mask >> (bound - 1 - i)) & 1)
+            (skip |= UInt64(1) << i)
+        end
+    end
+    return skip
+end
+unreadable(e::ExportEnv, name::Int32, d::Declaration)::Bool =
+    d.body == 0 || haskey(e.native, name) || haskey(e.intnative, name)
+function leadinglambdas(e::ExportEnv, id::Int32, limit::Int)
+    bound = 0
+    while (bound < limit && e.nodes[id].tag == Lam)
         id, bound = e.nodes[id].b, bound + 1
     end
-    f = e.facts[id]
-    f.support > 64 && return UInt64(0)
-    skip = UInt64(0)
-    for i = 0:bound-1
-        iszero((f.mask >> (bound - 1 - i)) & 1) && (skip |= UInt64(1) << i)
-    end
-    skip
+    return id, bound
 end
 # Arguments whose declared domain is a proposition, and for each argument the earlier ones its domain reads.
-function proofargs(e::ExportEnv, d::Declaration, count::Int)::Tuple{UInt64,Vector{UInt64}}
+function proofargs(e::ExportEnv, d::Declaration, count::Int)::Tuple{UInt64, Vector{UInt64}}
     id, skip = d.ty, UInt64(0)
     doms, reads = Int32[], UInt64[]
-    for i = 0:min(count, IRRELEVANT_LIMIT)-1
+    for i in 0:(min(count, IRRELEVANT_LIMIT) - 1)
         n = e.nodes[id]
-        n.tag == Pi || break
-        propdomain(e, n.a, doms) && (skip |= UInt64(1) << i)
+        if !(n.tag == Pi)
+            break
+        end
+        if propdomain(e, n.a, doms)
+            (skip |= UInt64(1) << i)
+        end
         push!(reads, bitreverse(e.facts[n.a].mask) >> (64 - i))
         push!(doms, n.a)
         id = n.b
     end
-    skip, reads
+    return skip, reads
 end
 # Whether the type expression `id` is syntactically a proposition. `doms` holds the enclosing binder domains.
 function propdomain(e::ExportEnv, id::Int32, doms::Vector{Int32})::Bool
@@ -295,27 +603,33 @@ function propdomain(e::ExportEnv, id::Int32, doms::Vector{Int32})::Bool
     end
     r = propresult(e, n, k, doms)
     resize!(doms, mark)
-    r
+    return r
 end
 # Whether applying the head `n` to `k` arguments yields a sort that is zero.
 function propresult(e::ExportEnv, n::Node, k::Int, doms::Vector{Int32})::Bool
     ty = Int32(0)
     if n.tag == ConstTerm
         d = get(e.declarations, n.a, nothing)
-        isnothing(d) || (ty = d.ty)
+        if !(isnothing(d))
+            (ty = d.ty)
+        end
     elseif n.tag == Bound && n.a < length(doms)
-        ty = doms[length(doms)-n.a]
+        ty = doms[length(doms) - n.a]
     end
-    for _ = 1:k
-        ty == 0 && return false
+    for _ in 1:k
+        if ty == 0
+            return false
+        end
         m = e.nodes[ty]
         ty = m.tag == Pi ? m.b : Int32(0)
     end
-    ty != 0 && e.nodes[ty].tag == SortTerm && zerolevel(e, e.nodes[ty].a)
+    return ty != 0 && e.nodes[ty].tag == SortTerm && zerolevel(e, e.nodes[ty].a)
 end
 function zerolevel(e::ExportEnv, id::Int32)::Bool
     n = e.universes.nodes[id]
-    n.tag == LZero || (n.tag == LMax && zerolevel(e, n.a) && zerolevel(e, n.b)) || (n.tag == LIMax && zerolevel(e, n.b))
+    return n.tag == LZero ||
+           (n.tag == LMax && zerolevel(e, n.a) && zerolevel(e, n.b)) ||
+           (n.tag == LIMax && zerolevel(e, n.b))
 end
 
 function natpred(e::ExportEnv, v::Value, r::Rec)::Value
@@ -323,100 +637,199 @@ function natpred(e::ExportEnv, v::Value, r::Rec)::Value
         n = natval(e, v)
         return iszero(n) ? NONE : mknat(e, n - 1)
     end
-    r.kind == KAPP && r.c == 1 || return NONE
+    if !(r.kind == KAPP && r.c == 1)
+        return NONE
+    end
     head = rec(e, Value(r.a))
-    head.kind == KCONST && head.a == e.nat[3] ? (@inbounds e.store.args[r.b+1]) : NONE
+    return (head.kind == KCONST && head.a == e.nat[3]) ? (@inbounds e.store.args[r.b + 1]) : NONE
 end
-iszeronat(e::ExportEnv, v::Value, r::Rec) =
-    r.kind in (KNAT, KBIGNAT) ? iszero(natval(e, v)) :
-    r.kind == KCONST && r.a == e.nat[2] && e.nat[2] != 0
+function iszeronat(e::ExportEnv, v::Value, r::Rec)
+    return r.kind in (KNAT, KBIGNAT) ? iszero(natval(e, v)) : (r.kind == KCONST && r.a == e.nat[2] && e.nat[2] != 0)
+end
 function offset(e::ExportEnv, t::Value, s::Value)::Int
-    first(e.nat) == 0 && return -1
+    if first(e.nat) == 0
+        return -1
+    end
     rt = rec(e, t)
-    iszeronat(e, t, rt) && iszeronat(e, s, rec(e, s)) && return 1
+    if iszeronat(e, t, rt) && iszeronat(e, s, rec(e, s))
+        return 1
+    end
     a = natpred(e, t, rt)
-    isnone(a) && return -1
+    if isnone(a)
+        return -1
+    end
     b = natpred(e, s, rec(e, s))
-    isnone(b) ? -1 : answer(@defeq(e, a, b))
+    return isnone(b) ? -1 : answer(@defeq(e, a, b))
 end
 # Outcomes of `lazydelta`: settled either way, or stuck at a pair without
 # delta steps.
 const SETTLED_DIFFERENT = Int8(0)
 const SETTLED_EQUAL = Int8(1)
 const STUCK = Int8(2)
-settled(r::Int, t::Value, s::Value)::Tuple{Int8,Value,Value} = (r == 1 ? SETTLED_EQUAL : SETTLED_DIFFERENT, t, s)
+# Internal step result: no verdict yet, keep unfolding.
+const UNFOLDED = Int8(3)
+settled(r::Int, t::Value, s::Value)::Tuple{Int8, Value, Value} = (r == 1 ? SETTLED_EQUAL : SETTLED_DIFFERENT, t, s)
 # Abbreviations are cheap to unfold and need not be remembered.
-pastform(v::Value, h::Int, previous::Value) = h == typemax(Int) ? previous : v
-function lazydelta(e::ExportEnv, t::Value, s::Value)::Tuple{Int8,Value,Value}
+function pastform(v::Value, h::Int, previous::Value)
+    return h == typemax(Int) ? previous : v
+end
+function lazydelta(e::ExportEnv, t::Value, s::Value)
+    return lazydeltain(e, t, s, (t, s))
+end
+function lazydeltain(e::ExportEnv, t::Value, s::Value, roots::Tuple{Value, Value})::Tuple{Int8, Value, Value}
     pt, ps = NONE, NONE
     while true
         r = @deltaarithmetic(e, t, s)
-        r >= 0 && return settled(r, t, s)
-        ht, hs = deltaheight(e, t), deltaheight(e, s)
-        @metpast(e, t, s, pt, ps) && return (SETTLED_EQUAL, t, s)
-        ht < 0 && hs < 0 && return (STUCK, t, s)
-        if ht > hs
-            pt, t = pastform(t, ht, pt), unfoldcore(e, t)
-        elseif hs > ht
-            ps, s = pastform(s, hs, ps), unfoldcore(e, s)
-        else
-            sameheadprobe(e, t, s) && return (SETTLED_EQUAL, t, s)
-            t, s = unfoldcore(e, t), unfoldcore(e, s)
+        if r >= 0
+            return settled(r, t, s)
+        end
+        code, t, s, pt, ps = deltastep(e, t, s, pt, ps, roots)
+        if code != UNFOLDED
+            return code, t, s
         end
         q = quick(e, t, s)
-        q >= 0 && return settled(q, t, s)
+        if q >= 0
+            return settled(q, t, s)
+        end
     end
 end
+@inline function deltastep(e::ExportEnv, t::Value, s::Value, pt::Value, ps::Value, roots::Tuple{Value, Value})
+    ht, hs = deltaheight(e, t), deltaheight(e, s)
+    if @metpast(e, t, s, pt, ps)
+        return SETTLED_EQUAL, t, s, pt, ps
+    end
+    if ht < 0 && hs < 0
+        return STUCK, t, s, pt, ps
+    end
+    return deltaadvance(e, t, s, pt, ps, ht, hs, roots)
+end
+@inline function deltaadvance(
+    e::ExportEnv,
+    t::Value,
+    s::Value,
+    pt::Value,
+    ps::Value,
+    ht::Int,
+    hs::Int,
+    roots::Tuple{Value, Value},
+)
+    if ht > hs
+        pt, t = pastform(t, ht, pt), unfoldcore(e, t)
+        return UNFOLDED, t, s, pt, ps
+    elseif hs > ht
+        ps, s = pastform(s, hs, ps), unfoldcore(e, s)
+        return UNFOLDED, t, s, pt, ps
+    end
+    code, t, s = unfoldpair(e, t, s, roots)
+    return code == STUCK ? UNFOLDED : code, t, s, pt, ps
+end
+
+# A reduction may reach the other side's original form after that side has
+# already unfolded. Check for this before forcing its next reduction.
+function unfoldpair(e::ExportEnv, t::Value, s::Value, roots::Tuple{Value, Value})::Tuple{Int8, Value, Value}
+    if sameheadprobe(e, t, s)
+        return SETTLED_EQUAL, t, s
+    end
+    t = unfoldcore(e, t)
+    if (t == roots[2] || sameheadprobe(e, t, roots[2]))
+        return SETTLED_EQUAL, t, s
+    end
+    s = unfoldcore(e, s)
+    code = (s == roots[1] || sameheadprobe(e, s, roots[1])) ? SETTLED_EQUAL : STUCK
+    return code, t, s
+end
 function closednat(e::ExportEnv, t::Value, s::Value)::Int
-    (isopen(e, t) || isopen(e, s)) && return -1
+    if (isopen(e, t) || isopen(e, s))
+        return -1
+    end
     tv = reducenat(e, t)
-    isnone(tv) || return answer(defeqcore(e, tv, s))
+    if !(isnone(tv))
+        return answer(defeqcore(e, tv, s))
+    end
     sv = reducenat(e, s)
-    isnone(sv) ? -1 : answer(defeqcore(e, t, sv))
+    return isnone(sv) ? -1 : answer(defeqcore(e, t, sv))
 end
 
 function eta(e::ExportEnv, t::Value, s::Value)::Bool
-    islambda(e, t) || return false
-    islambda(e, s) && return false
+    if !(islambda(e, t))
+        return false
+    end
+    if islambda(e, s)
+        return false
+    end
     p = whnf(e, valuetype(e, s))
-    ispi(e, p) || return false
+    if !(ispi(e, p))
+        return false
+    end
+    return etabody(e, t, s, p)
+end
+function etabody(e::ExportEnv, t::Value, s::Value, p::Value)::Bool
     td = @force(e, binderdom(e, t))
     pd = binderdom(e, p)
-    td == pd || @defeq(e, td, pd) || return false
+    if !(td == pd || @defeq(e, td, pd))
+        return false
+    end
     depth = e.depth
     x = binderlocal(e, pd)
     e.depth += 1
     r = @defeq(e, enter(e, t, x), applyval(e, s, x))
     e.depth = depth
-    r
+    return r
 end
-structlike(st::Union{Nothing,StructInfo}) = !isnothing(st) && !st.indexed && !st.recursive
+function structlike(st::Union{Nothing, StructInfo})
+    return !isnothing(st) && !st.indexed && !st.recursive
+end
 function etastruct(e::ExportEnv, t::Value, s::Value)::Bool
-    isapp(e, s) || return false
-    head = apphead(e, s)
-    isconst(e, head) || return false
-    info = get(e.constructors, constname(e, head), nothing)
-    isnothing(info) && return false
-    family, np, nf = info
-    structlike(get(e.structures, family, nothing)) && nargs(e, s) == np + nf || return false
-    @defeq(e, valuetype(e, t), valuetype(e, s)) || return false
-    for i = 1:nf
-        @defeq(e, mkproj(e, family, Int32(i - 1), t), argument(e, s, np + i)) || return false
+    if !(isapp(e, s))
+        return false
     end
-    true
+    head = apphead(e, s)
+    if !(isconst(e, head))
+        return false
+    end
+    info = get(e.constructors, constname(e, head), nothing)
+    if isnothing(info)
+        return false
+    end
+    family, np, nf = info
+    if !(structlike(get(e.structures, family, nothing)) && nargs(e, s) == np + nf)
+        return false
+    end
+    return etastructfields(e, t, s, family, np, nf)
+end
+function etastructfields(e::ExportEnv, t::Value, s::Value, family, np, nf)::Bool
+    if !(@defeq(e, valuetype(e, t), valuetype(e, s)))
+        return false
+    end
+    for i in 1:nf
+        if !(@defeq(e, mkproj(e, family, Int32(i - 1), t), argument(e, s, np + i)))
+            return false
+        end
+    end
+    return true
 end
 function stringexpand(e::ExportEnv, t::Value, s::Value)::Int
-    isstring(e, t) && !isstring(e, s) && return answer(defeqcore(e, expandstring(e, literal(e, t)), s))
-    isstring(e, s) && !isstring(e, t) && return answer(defeqcore(e, t, expandstring(e, literal(e, s))))
-    -1
+    if isstring(e, t) && !isstring(e, s)
+        return answer(defeqcore(e, expandstring(e, literal(e, t)), s))
+    end
+    if isstring(e, s) && !isstring(e, t)
+        return answer(defeqcore(e, t, expandstring(e, literal(e, s))))
+    end
+    return -1
 end
 # Values of a structure type without fields are all equal.
 function unitlike(e::ExportEnv, t::Value, s::Value)::Bool
     tt = whnf(e, valuetype(e, t))
     head = headval(e, tt)
-    isconst(e, head) || return false
+    if !(isconst(e, head))
+        return false
+    end
     st = get(e.structures, constname(e, head), nothing)
-    structlike(st) && st.nfields == 0 || return false
+    if !(structlike(st) && st.nfields == 0)
+        return false
+    end
     @defeq(e, tt, valuetype(e, s))
 end
-compareval(e::ExportEnv, a::Value, b::Value, _ = 0) = @defeq(e, a, b)
+function compareval(e::ExportEnv, a::Value, b::Value, _ = 0)
+    @defeq(e, a, b)
+end

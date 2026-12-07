@@ -1,6 +1,9 @@
 module Lean
 
-import TOML
+# The checker is compiled at the highest optimization level whatever the session default.
+Base.Experimental.@optlevel 3
+
+using TOML: TOML
 using SHA: sha256
 
 export check, Verdict
@@ -17,9 +20,15 @@ struct Verdict <: Exception
     message::String
 end
 
-Base.showerror(io::IO, err::Verdict) = print(io, err.message)
-reject(message) = throw(Verdict(1, message))
-decline(message) = throw(Verdict(2, message))
+function Base.showerror(io::IO, err::Verdict)
+    return print(io, err.message)
+end
+function reject(message)
+    throw(Verdict(1, message))
+end
+function decline(message)
+    throw(Verdict(2, message))
+end
 
 include("cycleinline.jl")
 include("levels.jl")
@@ -27,6 +36,7 @@ include("values.jl")
 include("tables.jl")
 include("names.jl")
 include("environment.jl")
+include("alpha.jl")
 include("json_reader.jl")
 include("ndjson.jl")
 include("fastrecords.jl")

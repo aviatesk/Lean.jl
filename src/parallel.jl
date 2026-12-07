@@ -11,9 +11,9 @@ function checkpartition(data, worker, jobs)
         else
             checkgroup!(env, kind, decl)
         end
-        checked[] += 1
+        return checked[] += 1
     end
-    checked[]
+    return checked[]
 end
 
 function checkparallel(path, jobs)
@@ -24,13 +24,17 @@ function checkparallel(path, jobs)
         Threads.@spawn try
             onlargestack(() -> checkpartition(data, worker, jobs))
         catch err
-            err isa Verdict || rethrow()
+            if !(err isa Verdict)
+                rethrow()
+            end
             err
         end
     end
     results = fetch.(tasks)
     for code in (1, 2), result in results
-        result isa Verdict && result.code == code && throw(result)
+        if result isa Verdict && result.code == code
+            throw(result)
+        end
     end
-    only(unique(results))
+    return only(unique(results))
 end

@@ -1,22 +1,36 @@
 function nat(x)::Int32
-    x isa Integer && !(x isa Bool) && 0 <= x < typemax(Int32) || reject("invalid index")
-    Int32(x)
+    if !(x isa Integer && !(x isa Bool) && 0 <= x < typemax(Int32))
+        reject("invalid index")
+    end
+    return Int32(x)
 end
 function ref(table, ids, x)::Int32
     key = nat(x)
     if key >= ids.firstgap
         i = get(ids.sparse, key, Int32(0))
-        i != 0 || reject("unknown export ID $key")
+        if !(i != 0)
+            reject("unknown export ID $key")
+        end
         return i
     end
     i = key + Int32(1)
-    i <= length(table) || reject("out-of-range reference $key")
-    i
+    if !(i <= length(table))
+        reject("out-of-range reference $key")
+    end
+    return i
 end
-name(e::ExportEnv, x) = e.names[ref(e.names, e.nameids, x)]
-level(e::ExportEnv, x) = e.levels[ref(e.levels, e.levelids, x)]
-term(e::ExportEnv, x) = ref(e.nodes, e.termids, x)
-names(e::ExportEnv, xs) = Int32[name(e, x) for x in xs]
+function name(e::ExportEnv, x)
+    return e.names[ref(e.names, e.nameids, x)]
+end
+function level(e::ExportEnv, x)
+    return e.levels[ref(e.levels, e.levelids, x)]
+end
+function term(e::ExportEnv, x)
+    return ref(e.nodes, e.termids, x)
+end
+function names(e::ExportEnv, xs)
+    return Int32[name(e, x) for x in xs]
+end
 
 function appendid!(items, ids, raw, value)
     key = nat(raw)
@@ -24,14 +38,18 @@ function appendid!(items, ids, raw, value)
         if ids.firstgap == typemax(Int32)
             ids.firstgap = Int32(length(items))
         end
-        key >= ids.firstgap && !haskey(ids.sparse, key) || reject("duplicate export ID $key")
+        if !(key >= ids.firstgap && !haskey(ids.sparse, key))
+            reject("duplicate export ID $key")
+        end
         ids.sparse[key] = Int32(length(items) + 1)
     end
-    push!(items, value)
+    return push!(items, value)
 end
 # After crossing a binder, index 64 becomes index 63. The depth records
 # whether that untracked bit could be present.
-underbinder(body::ExprFacts) = (body.mask >> 1) | (UInt64(body.support > 64) << 63)
+function underbinder(body::ExprFacts)
+    return (body.mask >> 1) | (UInt64(body.support > 64) << 63)
+end
 
 function applicationnode(e::ExportEnv, fn, arg)
     operand = @inbounds e.nodes[arg]
@@ -39,7 +57,7 @@ function applicationnode(e::ExportEnv, fn, arg)
     bound = operand.tag == Bound ? operand.a + Int32(1) : Int32(0)
     prefix = shortspinelength(@inbounds e.nodes[fn])
     length = min(prefix + 0x01, SPINE_LIMIT)
-    Node(App, length << 3, fn, arg, bound)
+    return Node(App, length << 3, fn, arg, bound)
 end
 
 function applicationfacts!(e::ExportEnv, fn, arg)
@@ -49,27 +67,41 @@ function applicationfacts!(e::ExportEnv, fn, arg)
     dependent = f.leveldependent | a.leveldependent
     facts = ExprFacts(mask, support, dependent)
     push!(e.facts, facts)
-    facts
+    return facts
 end
 
 function binderfacts(e::ExportEnv, n)
     domain, body = e.facts[n.a], e.facts[n.b]
-    ExprFacts(domain.mask | underbinder(body), max(domain.support, body.support - Int32(1)),
-        domain.leveldependent | body.leveldependent)
+    return ExprFacts(
+        domain.mask | underbinder(body),
+        max(domain.support, body.support - Int32(1)),
+        domain.leveldependent | body.leveldependent,
+    )
 end
 
 function letfacts(e::ExportEnv, n)
     ty, value, body = e.facts[n.a], e.facts[n.b], e.facts[n.c]
-    ExprFacts(ty.mask | value.mask | underbinder(body), max(ty.support, value.support, body.support - Int32(1)),
-        ty.leveldependent | value.leveldependent | body.leveldependent)
+    return ExprFacts(
+        ty.mask | value.mask | underbinder(body),
+        max(ty.support, value.support, body.support - Int32(1)),
+        ty.leveldependent | value.leveldependent | body.leveldependent,
+    )
 end
 
 function nodefacts(e::ExportEnv, n)
+    if n.tag in (Lam, Pi)
+        return binderfacts(e, n)
+    end
+    if n.tag == LetTerm
+        return letfacts(e, n)
+    end
+    return leaffacts(e, n)
+end
+
+function leaffacts(e::ExportEnv, n)
     depth = Int32(0)
     bits = UInt64(0)
     dependent = false
-    n.tag in (Lam, Pi) && return binderfacts(e, n)
-    n.tag == LetTerm && return letfacts(e, n)
     if n.tag in (Proj, Annot)
         child = e.facts[n.tag == Proj ? n.c : n.a]
         depth, bits, dependent = child.support, child.mask, child.leveldependent
@@ -81,7 +113,7 @@ function nodefacts(e::ExportEnv, n)
     elseif n.tag == SortTerm
         dependent = e.universes.hasparams[n.a]
     end
-    ExprFacts(bits, depth, dependent)
+    return ExprFacts(bits, depth, dependent)
 end
 
 function addnode!(e::ExportEnv, id, n)
@@ -92,12 +124,12 @@ function addnode!(e::ExportEnv, id, n)
     end
     facts = nodefacts(e, n)
     push!(e.facts, facts)
-    appendid!(e.nodes, e.termids, id, withflags(n, facts))
+    return appendid!(e.nodes, e.termids, id, withflags(n, facts))
 end
 function decodeconst(e::ExportEnv, d)
     us = Int32[level(e, x) for x in d["us"]]
     i = levelsid(e, us)
-    Node(ConstTerm, name(e, d["name"]), i)
+    return Node(ConstTerm, name(e, d["name"]), i)
 end
 
 function decodeexpr(e::ExportEnv, r)
@@ -119,7 +151,7 @@ end
 function decodeliteral(e::ExportEnv, r)
     num = haskey(r, "natVal")
     push!(e.literals, r[num ? "natVal" : "strVal"])
-    Node(num ? NatLit : StrLit, length(e.literals))
+    return Node(num ? NatLit : StrLit, length(e.literals))
 end
 
 function decodeotherexpr(e::ExportEnv, r)
@@ -145,7 +177,7 @@ end
 function addname!(e::ExportEnv, raw, parent, part)
     parentid = name(e, parent)
     id = part isa String ? internname!(e.parts, parentid, part) : internnumber!(e.parts, parentid, part)
-    appendid!(e.names, e.nameids, raw, id)
+    return appendid!(e.names, e.nameids, raw, id)
 end
 function addlevel!(e::ExportEnv, r)
     u = if haskey(r, "succ")
@@ -157,39 +189,52 @@ function addlevel!(e::ExportEnv, r)
         a, b = r[mx ? "max" : "imax"]
         universe!(e.universes, mx ? LMax : LIMax, level(e, a), level(e, b))
     end
-    appendid!(e.levels, e.levelids, r["il"], u)
+    return appendid!(e.levels, e.levelids, r["il"], u)
+end
+
+function addnamerecord!(e::ExportEnv, r)
+    numeric = haskey(r, "num")
+    d = r[numeric ? "num" : "str"]
+    part = numeric ? d["i"]::Int : d["str"]::String
+    if numeric && part < 0
+        reject("negative name component")
+    end
+    return addname!(e, r["in"], d["pre"], part)
 end
 
 function record!(f, e, r)
     if haskey(r, "ie")
         addnode!(e, r["ie"], decodeexpr(e, r))
     elseif haskey(r, "in")
-        numeric = haskey(r, "num")
-        d = r[numeric ? "num" : "str"]
-        part = numeric ? d["i"]::Int : d["str"]::String
-        numeric && part < 0 && reject("negative name component")
-        addname!(e, r["in"], d["pre"], part)
+        addnamerecord!(e, r)
     elseif haskey(r, "il")
         addlevel!(e, r)
     else
-        length(r) == 1 || reject("ambiguous declaration")
+        if !(length(r) == 1)
+            reject("ambiguous declaration")
+        end
         kind = first(keys(r))
         f(e, kind, r[kind])
     end
 end
 
 function exportobject(value)
-    value isa Dict{String,Any} || reject("expected a JSON object")
+    if !(value isa Dict{String, Any})
+        reject("expected a JSON object")
+    end
     return value
 end
 
 # Rethrow `err` as the verdict of a record at `line`; other exceptions pass
 # through unchanged.
 function located(err, line::Int)
-    err isa Verdict && return Verdict(err.code, "line $line: $(err.message)")
-    err isa Union{KeyError,ArgumentError,TypeError,InexactError,BoundsError} &&
+    if err isa Verdict
+        return Verdict(err.code, "line $line: $(err.message)")
+    end
+    if err isa Union{KeyError, ArgumentError, TypeError, InexactError, BoundsError}
         return Verdict(1, "line $line: malformed export ($(sprint(showerror,err)))")
-    err
+    end
+    return err
 end
 
 # Records the compact matchers decline, decoded generically from a copy.
@@ -204,7 +249,7 @@ end
         converted = located(err, line)
         converted === err ? rethrow() : throw(converted)
     end
-    stop + 1
+    return stop + 1
 end
 
 # Import the complete records buf[1:last], where buf[last] is a newline, and
@@ -220,7 +265,7 @@ function importblock!(f::F, e::ExportEnv, buf::Vector{UInt8}, last::Int, line::I
             p = q != 0 ? q : slowrecord!(f, e, buf, p, line)
         end
     end
-    line
+    return line
 end
 
 const BLOCK = 1 << 20
@@ -244,10 +289,32 @@ function findnewline(buf::Vector{UInt8}, start::Int)::Int
 end
 # The position of the last newline in buf[1:total], or zero.
 function lastnewline(buf::Vector{UInt8}, total::Int)::Int
-    while total > 0 && @inbounds(buf[total]) != 0x0a
+    while (total > 0 && @inbounds(buf[total]) != 0x0a)
         total -= 1
     end
-    total
+    return total
+end
+
+function finishblocks!(f::F, e::ExportEnv, buf::Vector{UInt8}, have::Int, line::Int) where {F}
+    if have > 0
+        buf[have + 1] = 0x0a
+        importblock!(f, e, buf, have + 1, line)
+    end
+    return nothing
+end
+
+function shifttail!(buf::Vector{UInt8}, last::Int, have::Int)
+    if have > 0 && last != 0
+        GC.@preserve buf unsafe_copyto!(pointer(buf), pointer(buf, last + 1), have)
+    end
+    return nothing
+end
+
+function growblock!(buf::Vector{UInt8}, have::Int)
+    if have == length(buf) - BLOCK_PAD
+        resize!(buf, 2 * length(buf) - BLOCK_PAD)
+    end
+    return nothing
 end
 
 # Records can cross blocks and a record can exceed a block: the bytes after the
@@ -256,17 +323,19 @@ function importblocks!(f::F, e::ExportEnv, io::IO, line::Int) where {F}
     buf = Vector{UInt8}(undef, BLOCK + BLOCK_PAD)
     have = 0
     while true
-        have == length(buf) - BLOCK_PAD && resize!(buf, 2 * length(buf) - BLOCK_PAD)
+        growblock!(buf, have)
         got = fillblock!(io, buf, have)
         if got == 0
-            have > 0 && (buf[have+1] = 0x0a; importblock!(f, e, buf, have + 1, line))
+            finishblocks!(f, e, buf, have, line)
             return
         end
         total = have + got
         last = lastnewline(buf, total)
-        last != 0 && (line = importblock!(f, e, buf, last, line))
+        if last != 0
+            line = importblock!(f, e, buf, last, line)
+        end
         have = total - last
-        have > 0 && last != 0 && GC.@preserve buf unsafe_copyto!(pointer(buf), pointer(buf, last + 1), have)
+        shifttail!(buf, last, have)
     end
 end
 
@@ -275,7 +344,9 @@ function readheader!(io::IO)
         header = exportobject(readjson(readline(io)))
         meta = exportobject(header["meta"])
         format = exportobject(meta["format"])
-        format["version"] == "3.1.0" || decline("unsupported export version")
+        if format["version"] != "3.1.0"
+            decline("unsupported export version")
+        end
     catch err
         converted = located(err, 1)
         converted === err ? rethrow() : throw(converted)
@@ -287,23 +358,30 @@ function reserveexpressions!(e::ExportEnv, size::Integer, io::IO)
     cap = io isa IOStream ? 1 << 27 : 1 << 23
     hint = clamp(size ÷ 56, 0, cap)
     sizehint!(e.nodes, hint)
-    sizehint!(e.facts, hint)
+    return sizehint!(e.facts, hint)
+end
+
+function exportsize(io::IO)
+    if io isa IOStream
+        info = stat(io)
+        return isfile(info) ? info.size - position(io) : 0
+    elseif io isa IOBuffer
+        return bytesavailable(io)
+    end
+    return 0
 end
 
 function readexport(f::F, io::IO) where {F}
-    size = if io isa IOStream
-        info = stat(io)
-        isfile(info) ? info.size - position(io) : 0
-    elseif io isa IOBuffer
-        bytesavailable(io)
-    else
-        0
-    end
+    size = exportsize(io)
     e = ExportEnv()
-    eof(io) && reject("empty export")
+    if eof(io)
+        reject("empty export")
+    end
     readheader!(io)
     reserveexpressions!(e, size, io)
     importblocks!(f, e, io, 1)
-    isempty(e.deferred) || decline(e.deferred)
-    e
+    if !(isempty(e.deferred))
+        decline(e.deferred)
+    end
+    return e
 end

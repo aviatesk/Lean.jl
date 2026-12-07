@@ -1,12 +1,13 @@
-# Regenerate src/primitive_signatures.toml from exports of the arithmetic operations
-# for every supported Lean release (see README). Write to a temporary file first.
-import Lean
-import TOML
+# Regenerate src/primitive_signatures.toml from exports of the arithmetic operations and
+# `ite` for every supported Lean release (see README). Write to a temporary file first.
+using Lean: Lean
+using TOML: TOML
 const K = Lean
 const NAT_OPS = ("div", "mod", "gcd", "land", "lor", "xor", "shiftLeft", "shiftRight")
 const INT_OPS = ("add", "sub", "mul", "neg")
-const OPS = Set(K.NamePart[type, op] for (type, operations) in (("Nat", NAT_OPS), ("Int", INT_OPS))
-    for op in operations)
+const OPS =
+    Set(K.NamePart[type, op] for (type, operations) in (("Nat", NAT_OPS), ("Int", INT_OPS)) for op in operations)
+push!(OPS, K.NamePart["ite"])
 
 # Record the group path of each declaration and the digest of each primitive operation.
 function fingerprintgroup!(groups, operations, e, kind, data)
@@ -18,12 +19,14 @@ function fingerprintgroup!(groups, operations, e, kind, data)
         e.fingerprints[id] = h
     end
     push!(groups, collect(path))
-    path in OPS && h ∉ get!(Vector{String}, operations, path) && push!(operations[path], h)
+    if path in OPS && h ∉ get!(Vector{String}, operations, path)
+        push!(operations[path], h)
+    end
 end
 
 function fingerprintexport!(groups, operations, path)
     open(path) do io
-        K.readexport((e, kind, data) -> fingerprintgroup!(groups, operations, e, kind, data), io)
+        return K.readexport((e, kind, data) -> fingerprintgroup!(groups, operations, e, kind, data), io)
     end
 end
 
@@ -31,15 +34,19 @@ end
 # an operation that no export defines cannot be enabled.
 function signaturetable(paths)
     groups = Set{Vector{K.NamePart}}()
-    operations = Dict{K.NamePath,Vector{String}}()
+    operations = Dict{K.NamePath, Vector{String}}()
     foreach(path -> fingerprintexport!(groups, operations, path), paths)
-    keys(operations) == OPS || error("incomplete primitive exports")
+    if !(keys(operations) == OPS)
+        error("incomplete primitive exports")
+    end
     rows = [
-        Dict("name" => collect(op), "digest" => digest)
-        for op in sort!(collect(keys(operations)); by = K.fingerprintkey) for digest in operations[op]
+        Dict("name" => collect(op), "digest" => digest) for
+        op in sort!(collect(keys(operations)); by = K.fingerprintkey) for digest in operations[op]
     ]
-    Dict("groups" => sort!(collect(groups); by = K.fingerprintkey), "operations" => rows)
+    return Dict("groups" => sort!(collect(groups); by = K.fingerprintkey), "operations" => rows)
 end
 
-isempty(ARGS) && error("usage: primitive_signatures.jl Init.ndjson...")
+if isempty(ARGS)
+    error("usage: primitive_signatures.jl Init.ndjson...")
+end
 TOML.print(stdout, signaturetable(ARGS); sorted = true)

@@ -1,14 +1,16 @@
 function checkgroup!(env, kind, data, checkbody = true)
-    unsafedecl(kind, data) && return deferunsafe!(env, data)
+    if unsafedecl(kind, data)
+        return deferunsafe!(env, data)
+    end
     checkdecl!(env, kind, data, checkbody)
-    matchprimitive!(env, kind, data)
+    return matchprimitive!(env, kind, data)
 end
 
 function checkstream(io::IO)
     checked = Ref(0)
     readexport(io) do env, kind, data
         checkgroup!(env, kind, data)
-        checked[] += 1
+        return checked[] += 1
     end
     return checked[]
 end
@@ -27,8 +29,9 @@ File inputs can use parallel verification with `jobs` up to
 check(io::IO) = onlargestack(() -> checkstream(io))
 
 function check(path::AbstractString; jobs::Integer = 1)
-    1 <= jobs <= Threads.nthreads() ||
+    if !(1 <= jobs <= Threads.nthreads())
         throw(ArgumentError("jobs must be between 1 and $(Threads.nthreads())"))
+    end
     return jobs == 1 ? open(check, path) : checkparallel(path, jobs)
 end
 
@@ -39,7 +42,9 @@ function checkargs(args)
         check(only(args))
     elseif length(args) == 3 && first(args) == "--jobs"
         jobs = tryparse(Int, args[2])
-        isnothing(jobs) && throw(ArgumentError("--jobs requires an integer"))
+        if isnothing(jobs)
+            throw(ArgumentError("--jobs requires an integer"))
+        end
         check(args[3]; jobs)
     else
         throw(ArgumentError("usage: check.jl [export.ndjson] | check.jl --jobs N export.ndjson"))

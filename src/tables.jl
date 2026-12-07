@@ -12,65 +12,123 @@ end
 struct ScopeWindow
     entries::Memory{ScopeSlot}
 end
-ScopeWindow(n::Int) = ScopeWindow(zeromemory(ScopeSlot, n))
-clear!(m::ScopeWindow) = (zerofill!(m.entries); nothing)
+function ScopeWindow(n::Int)
+    return ScopeWindow(zeromemory(ScopeSlot, n))
+end
+function clear!(m::ScopeWindow)
+    return (zerofill!(m.entries); nothing)
+end
 function memoget(m::ScopeWindow, key::UInt64, h::UInt64)::UInt64
-    x = @inbounds m.entries[Int(h & (length(m.entries) - 1))+1]
-    x.key == key ? x.val : UInt64(0)
+    x = @inbounds m.entries[Int(h & (length(m.entries) - 1)) + 1]
+    return x.key == key ? x.val : UInt64(0)
 end
 function scopeput!(m::ScopeWindow, key::UInt64, h::UInt64, v::UInt64)
-    @inbounds m.entries[Int(h & (length(m.entries) - 1))+1] = ScopeSlot(key, v)
-    nothing
+    @inbounds m.entries[Int(h & (length(m.entries) - 1)) + 1] = ScopeSlot(key, v)
+    return nothing
 end
-mutable struct Memo{S<:Union{Entry,ScopeSlot}}
+mutable struct Memo{S <: Union{Entry, ScopeSlot}}
     entries::Memory{S}
     count::Int
     # The capacity a table starts with and returns to when recycled.
     base::Int
 end
-Memo{S}(n::Int) where {S} = Memo{S}(zeromemory(S, n), 0, n)
-Memo(n::Int = 1024) = Memo{Entry}(n)
-Base.length(m::Memo) = m.count
+function Memo{S}(n::Int) where {S}
+    return Memo{S}(zeromemory(S, n), 0, n)
+end
+function Memo(n::Int = 1024)
+    return Memo{Entry}(n)
+end
+function Base.length(m::Memo)
+    return m.count
+end
 function clear!(m::Memo)
-    m.count == 0 && return
+    if m.count == 0
+        return
+    end
     zerofill!(m.entries)
     m.count = 0
-    nothing
+    return nothing
 end
 # The smallest power of two that is at least `n`.
-pow2ceil(n::Int) = n <= 1 ? 1 : 1 << (64 - leading_zeros(n - 1))
+function pow2ceil(n::Int)
+    return n <= 1 ? 1 : 1 << (64 - leading_zeros(n - 1))
+end
 # Empty a scratch table. One that grew beyond what its last user needed is
 # replaced by a vacant table of that size, so later clears do not rewrite
 # memory that no group fills.
 function recycle!(m::Memo{S}) where {S}
     n = max(m.base, pow2ceil(4m.count))
-    n < length(m.entries) || return clear!(m)
+    if !(n < length(m.entries))
+        return clear!(m)
+    end
     m.entries = zeromemory(S, n)
     m.count = 0
-    nothing
+    return nothing
 end
 
 pairhash(a::UInt64, b::UInt32)::UInt64 = mix(mix(UInt64(0xffffffff), a), UInt64(b))
-const Key = Tuple{UInt64,UInt32}
-keyhash(k::Key) = pairhash(k[1], k[2])
-scopehash(key::UInt64) = mix(UInt64(0xffffffff), key)
-slothash(x::Entry) = pairhash(x.first, x.second)
-slothash(x::ScopeSlot) = scopehash(x.key)
-matches(x::Entry, k::Key) = x.first == k[1] && x.second == k[2]
-matches(x::ScopeSlot, k::UInt64) = x.key == k
-makeslot(::Type{Entry}, k::Key, v::UInt32) = Entry(k[1], k[2], v)
-makeslot(::Type{ScopeSlot}, k::UInt64, v::UInt64) = ScopeSlot(k, v)
+const Key = Tuple{UInt64, UInt32}
+function keyhash(k::Key)
+    return pairhash(k[1], k[2])
+end
+function scopehash(key::UInt64)
+    return mix(UInt64(0xffffffff), key)
+end
+function slothash(x::Entry)
+    return pairhash(x.first, x.second)
+end
+function slothash(x::ScopeSlot)
+    return scopehash(x.key)
+end
+function matches(x::Entry, k::Key)
+    return x.first == k[1] && x.second == k[2]
+end
+function matches(x::ScopeSlot, k::UInt64)
+    return x.key == k
+end
+function makeslot(::Type{Entry}, k::Key, v::UInt32)
+    return Entry(k[1], k[2], v)
+end
+function makeslot(::Type{ScopeSlot}, k::UInt64, v::UInt64)
+    return ScopeSlot(k, v)
+end
+# Bounded exact-key cache for trimmed environments; collisions evict.
+struct TrimWindow
+    entries::Memory{Entry}
+end
+function TrimWindow(n::Int)
+    return TrimWindow(zeromemory(Entry, n))
+end
+function clear!(m::TrimWindow)
+    return (zerofill!(m.entries); nothing)
+end
+function memoget(m::TrimWindow, key::Key, h::UInt64)::UInt32
+    x = @inbounds m.entries[Int(h & (length(m.entries) - 1)) + 1]
+    return matches(x, key) ? x.val : UInt32(0)
+end
+function memoput!(m::TrimWindow, key::Key, h::UInt64, v::UInt32)::Bool
+    @inbounds m.entries[Int(h & (length(m.entries) - 1)) + 1] = makeslot(Entry, key, v)
+    return false
+end
 
 # The payload stored under the key, or zero.
-memoget(m::Memo{Entry}, key::Key, h::UInt64) = memopayload(m.entries, key, h)
-memoget(m::Memo{ScopeSlot}, key::UInt64, h::UInt64) = memopayload(m.entries, key, h)
+function memoget(m::Memo{Entry}, key::Key, h::UInt64)
+    return memopayload(m.entries, key, h)
+end
+function memoget(m::Memo{ScopeSlot}, key::UInt64, h::UInt64)
+    return memopayload(m.entries, key, h)
+end
 function memopayload(entries::Memory, key, h::UInt64)
     mask = length(entries) - 1
     i = (h & mask) % Int + 1
     @inbounds while true
         x = entries[i]
-        matches(x, key) && return x.val
-        iszero(x.val) && return x.val
+        if matches(x, key)
+            return x.val
+        end
+        if iszero(x.val)
+            return x.val
+        end
         i = (i & mask) + 1
     end
 end
@@ -99,7 +157,9 @@ function grow!(m::Memo{S}) where {S}
     entries = zeromemory(S, grownsize(length(old)))
     mask = length(entries) - 1
     for x in old
-        iszero(x.val) && continue
+        if iszero(x.val)
+            continue
+        end
         i = (slothash(x) & mask) % Int + 1
         while !iszero(@inbounds entries[i].val)
             i = (i & mask) + 1
@@ -107,7 +167,7 @@ function grow!(m::Memo{S}) where {S}
         @inbounds entries[i] = x
     end
     m.entries = entries
-    nothing
+    return nothing
 end
 
 # Exact memo for two handles packed into one word. The epoch makes a clear
@@ -122,8 +182,12 @@ mutable struct PairMemo
     epoch::UInt32
     count::Int
 end
-PairMemo(n::Int) = PairMemo(zeromemory(PairSlot, n), UInt32(1), 0)
-Base.length(m::PairMemo) = m.count
+function PairMemo(n::Int)
+    return PairMemo(zeromemory(PairSlot, n), UInt32(1), 0)
+end
+function Base.length(m::PairMemo)
+    return m.count
+end
 function clear!(m::PairMemo)
     m.epoch += UInt32(1)
     if iszero(m.epoch)
@@ -131,17 +195,21 @@ function clear!(m::PairMemo)
         m.epoch = UInt32(1)
     end
     m.count = 0
-    nothing
+    return nothing
 end
 # Return the existing payload or zero and the slot where the key belongs.
-function pairlookup(m::PairMemo, key::UInt64)::Tuple{UInt32,Int}
+function pairlookup(m::PairMemo, key::UInt64)::Tuple{UInt32, Int}
     slots, epoch = m.slots, m.epoch
     mask = length(slots) - 1
     i = (mix(UInt64(0xffffffff), key) & mask) % Int + 1
     @inbounds while true
         x = slots[i]
-        x.epoch != epoch && return UInt32(0), i
-        x.key == key && return x.val, i
+        if x.epoch != epoch
+            return UInt32(0), i
+        end
+        if x.key == key
+            return x.val, i
+        end
         i = (i & mask) + 1
     end
 end
@@ -149,51 +217,65 @@ end
 function pairinsert!(m::PairMemo, key::UInt64, slot::Int, val::UInt32)::Bool
     @inbounds m.slots[slot] = PairSlot(key, val, m.epoch)
     m.count += 1
-    2m.count > length(m.slots)
+    return 2m.count > length(m.slots)
 end
 function grow!(m::PairMemo)
     old = m.slots
     m.slots = zeromemory(PairSlot, grownsize(length(old)))
     mask = length(m.slots) - 1
     for x in old
-        x.epoch == m.epoch || continue
+        if !(x.epoch == m.epoch)
+            continue
+        end
         i = (mix(UInt64(0xffffffff), x.key) & mask) % Int + 1
         while (@inbounds m.slots[i]).epoch == m.epoch
             i = (i & mask) + 1
         end
         @inbounds m.slots[i] = x
     end
-    nothing
+    return nothing
 end
 
 # Typed access to the table named by `t`, a field of the checker's tables.
 # A value or environment payload is its handle; a flag is stored as one plus
 # its value so that zero still means absent.
-table(e, ::Val{F}) where {F} = getfield(e.tables, F)
+function table(e, ::Val{F}) where {F}
+    return getfield(e.tables, F)
+end
 @noinline growtable!(e, t::Val) = grow!(table(e, t))
-getvalue(e, t::Val, k::Union{Key,UInt64}, h::UInt64)::Value = Value(memoget(table(e, t), k, h) % Int32)
+getvalue(e, t::Val, k::Union{Key, UInt64}, h::UInt64)::Value = Value(memoget(table(e, t), k, h) % Int32)
 function putvalue!(e, t::Val, k::Key, h::UInt64, v::Value)::Value
-    memoput!(table(e, t), k, h, word(v) % UInt32) && growtable!(e, t)
-    v
+    if memoput!(table(e, t), k, h, word(v) % UInt32)
+        growtable!(e, t)
+    end
+    return v
 end
 function putvalue!(e, t::Val, k::UInt64, h::UInt64, v::Value)::Value
-    memoput!(table(e, t), k, h, word(v)) && growtable!(e, t)
-    v
+    if memoput!(table(e, t), k, h, word(v))
+        growtable!(e, t)
+    end
+    return v
 end
 getenv(e, t::Val, k::Key, h::UInt64)::Env = Env(memoget(table(e, t), k, h) % Int32)
 function putenv!(e, t::Val, k::Key, h::UInt64, env::Env)::Env
-    memoput!(table(e, t), k, h, word(env) % UInt32) && growtable!(e, t)
-    env
+    if memoput!(table(e, t), k, h, word(env) % UInt32)
+        growtable!(e, t)
+    end
+    return env
 end
 # The flag stored under the key: -1 when absent, else 0 or 1.
 getflag(e, t::Val, k::Key, h::UInt64)::Int = memoget(table(e, t), k, h) % Int - 1
 function putflag!(e, t::Val, k::Key, h::UInt64, r::Bool)
-    memoput!(table(e, t), k, h, UInt32(r) + UInt32(1)) && growtable!(e, t)
-    nothing
+    if memoput!(table(e, t), k, h, UInt32(r) + UInt32(1))
+        growtable!(e, t)
+    end
+    return nothing
 end
 
 # Keys.
-nodeword(a::Int32, b::Int32) = UInt64(reinterpret(UInt32, a)) << 32 | UInt64(reinterpret(UInt32, b))
+function nodeword(a::Int32, b::Int32)
+    return UInt64(reinterpret(UInt32, a)) << 32 | UInt64(reinterpret(UInt32, b))
+end
 # An expression evaluated or inferred in an interned environment.
 EnvKey(id::Int32, s::Int32, env::Env)::Key = (nodeword(id, s), word(env) % UInt32)
 ClosedKey(id::Int32, s::Int32)::Key = (nodeword(id, s), UInt32(0))
@@ -215,17 +297,23 @@ mutable struct SpineTable
     count::Int
     base::Int
 end
-SpineTable(n::Int = 1 << 14) = SpineTable(zeromemory(UInt64, n), 0, n)
+function SpineTable(n::Int = 1 << 14)
+    return SpineTable(zeromemory(UInt64, n), 0, n)
+end
 function clear!(t::SpineTable)
-    t.count == 0 && return
+    if t.count == 0
+        return
+    end
     zerofill!(t.slots)
-    t.count = 0
+    return t.count = 0
 end
 # As `recycle!` for a `Memo`.
 function recycle!(t::SpineTable)
     n = max(t.base, pow2ceil(4t.count))
-    n < length(t.slots) || return clear!(t)
+    if !(n < length(t.slots))
+        return clear!(t)
+    end
     t.slots = zeromemory(UInt64, n)
     t.count = 0
-    nothing
+    return nothing
 end

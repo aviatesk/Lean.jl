@@ -2,9 +2,9 @@
 # well-founded or fuel-based definitions, enable it only when the checked
 # implementation and its transitive dependencies match the upstream prelude.
 const signatures = TOML.parsefile(joinpath(@__DIR__, "primitive_signatures.toml"))
-const NamePart = Union{String,Int}
+const NamePart = Union{String, Int}
 const NamePath = Vector{NamePart}
-const primitive_operations = let table = Dict{NamePath,Vector{String}}()
+const primitive_operations = let table = Dict{NamePath, Vector{String}}()
     for entry in signatures["operations"]
         push!(get!(Vector{String}, table, NamePart[entry["name"]...]), entry["digest"])
     end
@@ -12,10 +12,12 @@ const primitive_operations = let table = Dict{NamePath,Vector{String}}()
 end
 
 mutable struct PrimitiveNames
-    children::Dict{NamePart,PrimitiveNames}
-    path::Union{Nothing,NamePath}
+    children::Dict{NamePart, PrimitiveNames}
+    path::Union{Nothing, NamePath}
 end
-PrimitiveNames() = PrimitiveNames(Dict{NamePart,PrimitiveNames}(), nothing)
+function PrimitiveNames()
+    return PrimitiveNames(Dict{NamePart, PrimitiveNames}(), nothing)
+end
 
 # Export names already link to their parents. Walk from the final component
 # to the root and reuse the stored path on an exact match.
@@ -31,48 +33,66 @@ const primitive_names = let root = PrimitiveNames()
 end
 # Final components of the primitive names, bucketed by byte length.
 const primitive_leaves = let leaves = [k for k in keys(primitive_names.children) if k isa String]
-    buckets = [String[] for _ = 0:maximum(sizeof, leaves)]
-    foreach(leaf -> push!(buckets[sizeof(leaf)+1], leaf), leaves)
+    buckets = [String[] for _ in 0:maximum(sizeof, leaves)]
+    foreach(leaf -> push!(buckets[sizeof(leaf) + 1], leaf), leaves)
     buckets
 end
 function textequals(p::NamePool, offset::Int, text::String)::Bool
-    GC.@preserve p text 0 == ccall(:memcmp, Cint, (Ptr{UInt8}, Ptr{UInt8}, Csize_t),
-        pointer(p.bytes, offset + 1), pointer(text), sizeof(text))
+    GC.@preserve p text 0 == ccall(
+        :memcmp,
+        Cint,
+        (Ptr{UInt8}, Ptr{UInt8}, Csize_t),
+        pointer(p.bytes, offset + 1),
+        pointer(text),
+        sizeof(text),
+    )
 end
 # The root's child for the final component of name `id`. Most declarations
 # fail here without the cost of materializing their components.
-function primitiveroot(p::NamePool, id::Integer)::Union{Nothing,PrimitiveNames}
+function primitiveroot(p::NamePool, id::Integer)::Union{Nothing, PrimitiveNames}
     label = p.labels[id]
-    label < 0 && return get(primitive_names.children, -(label + 1), nothing)
-    len = p.lengths[id]
-    len >= length(primitive_leaves) && return nothing
-    for leaf in primitive_leaves[len+1]
-        textequals(p, label, leaf) && return primitive_names.children[leaf]
+    if label < 0
+        return get(primitive_names.children, -(label + 1), nothing)
     end
-    nothing
+    len = p.lengths[id]
+    if len >= length(primitive_leaves)
+        return nothing
+    end
+    for leaf in primitive_leaves[len + 1]
+        if textequals(p, label, leaf)
+            return primitive_names.children[leaf]
+        end
+    end
+    return nothing
 end
 # The child of `node` labeled like component `id`, compared without building strings.
-function primitivechild(node::PrimitiveNames, p::NamePool, id::Integer)::Union{Nothing,PrimitiveNames}
+function primitivechild(node::PrimitiveNames, p::NamePool, id::Integer)::Union{Nothing, PrimitiveNames}
     label = p.labels[id]
     for (key, child) in node.children
         if label < 0
-            key isa Int && key == -(label + 1) && return child
+            if key isa Int && key == -(label + 1)
+                return child
+            end
         else
-            key isa String && sizeof(key) == p.lengths[id] && textequals(p, label, key) && return child
+            if key isa String && sizeof(key) == p.lengths[id] && textequals(p, label, key)
+                return child
+            end
         end
     end
-    nothing
+    return nothing
 end
 function primitivepath(e::ExportEnv, id)
-    id == 1 && return nothing
+    if id == 1
+        return nothing
+    end
     p = e.parts
     node = primitiveroot(p, id)
     id = p.parents[id]
-    while node !== nothing && id != 1
+    while (node !== nothing && id != 1)
         node = primitivechild(node, p, id)
         id = p.parents[id]
     end
-    node === nothing ? nothing : node.path
+    return node === nothing ? nothing : node.path
 end
 struct UnmatchedPrimitive <: Exception end
 
@@ -88,90 +108,146 @@ end
 # Tag values and delimit variable-length fields so fingerprints do not depend
 # on the textual representation of an export or the ordering of its objects.
 function writefingerprint(io, x::AbstractString)
-    print(io, 's', ncodeunits(x), ':', x)
+    return print(io, 's', ncodeunits(x), ':', x)
 end
-writefingerprint(io, x::Integer) = print(io, 'i', x, ';')
-writefingerprint(io, x::Float64) = print(io, 'f', bitstring(x))
-writefingerprint(io, x::Bool) = print(io, x ? 't' : 'f', ';')
-writefingerprint(io, ::Nothing) = print(io, 'n')
-function writefingerprint(io, values::Union{Tuple,AbstractVector})
+function writefingerprint(io, x::Integer)
+    return print(io, 'i', x, ';')
+end
+function writefingerprint(io, x::Float64)
+    return print(io, 'f', bitstring(x))
+end
+function writefingerprint(io, x::Bool)
+    return print(io, x ? 't' : 'f', ';')
+end
+function writefingerprint(io, ::Nothing)
+    return print(io, 'n')
+end
+function writefingerprint(io, values::Union{Tuple, AbstractVector})
     print(io, '[', length(values), ':')
     for value in values
         writefingerprint(io, value)
     end
 end
 
-fingerprintkey(x) = sprint(writefingerprint, x)
-digest(x) = bytes2hex(sha256(fingerprintkey(x)))
-function groupnames(e::ExportEnv, kind, d)
-    kind == "inductive" || return [name(e, d["name"])]
-    Int32[name(e, item["name"]) for group in ("types", "ctors", "recs") for item in d[group]]
+function fingerprintkey(x)
+    return sprint(writefingerprint, x)
 end
-groupnames(e::ExportEnv, ::AbstractString, d::ConstantFields) = [name(e, d.name)]
+function digest(x)
+    return bytes2hex(sha256(fingerprintkey(x)))
+end
+function groupnames(e::ExportEnv, kind, d)
+    if !(kind == "inductive")
+        return [name(e, d["name"])]
+    end
+    return Int32[name(e, item["name"]) for group in ("types", "ctors", "recs") for item in d[group]]
+end
+function groupnames(e::ExportEnv, ::AbstractString, d::ConstantFields)
+    return [name(e, d.name)]
+end
 
 # The generic hint of a definition with unfolding height `height`.
-hintvalue(height::Int) =
-    height == typemax(Int) ? "abbrev" : height == 0 ? "opaque" :
-    Dict{String,Any}("regular" => height - 1)
+function hintvalue(height::Int)
+    return height == typemax(Int) ? "abbrev" : height == 0 ? "opaque" : Dict{String, Any}("regular" => height - 1)
+end
 
 # Materialize only for fingerprinting, which canonicalizes the original IDs.
 function constantmetadata(kind::AbstractString, d::ConstantFields)
-    fields = Dict{String,Any}("all" => Any[Int(d.allid)],
-        "levelParams" => Any[Int(d.params[i]) for i = 1:d.nparams],
-        "name" => Int(d.name), "type" => Int(d.type), "value" => Int(d.value))
-    kind == "def" && merge!(fields, Dict{String,Any}("hints" => hintvalue(d.hint), "safety" => "safe"))
-    kind == "opaque" && (fields["isUnsafe"] = false)
-    fields
+    fields = Dict{String, Any}(
+        "all" => Any[Int(d.allid)],
+        "levelParams" => Any[Int(d.params[i]) for i in 1:(d.nparams)],
+        "name" => Int(d.name),
+        "type" => Int(d.type),
+        "value" => Int(d.value),
+    )
+    if kind == "def"
+        merge!(fields, Dict{String, Any}("hints" => hintvalue(d.hint), "safety" => "safe"))
+    end
+    if kind == "opaque"
+        (fields["isUnsafe"] = false)
+    end
+    return fields
 end
 
 struct FingerprintContext
     env::ExportEnv
     localnames::Set{Int32}
-    terms::Dict{Int32,String}
-    levels::Dict{Int32,String}
+    terms::Dict{Int32, String}
+    levels::Dict{Int32, String}
 end
 
 function globalref(c::FingerprintContext, id)
-    id in c.localnames && return ("local", qualified(c.env, id))
-    haskey(c.env.fingerprints, id) || throw(UnmatchedPrimitive())
-    ("global", qualified(c.env, id), c.env.fingerprints[id])
+    if id in c.localnames
+        return ("local", qualified(c.env, id))
+    end
+    if !(haskey(c.env.fingerprints, id))
+        throw(UnmatchedPrimitive())
+    end
+    return ("global", qualified(c.env, id), c.env.fingerprints[id])
 end
 
 function fingerprintlevel(c::FingerprintContext, id)::String
     get!(c.levels, id) do
         n = c.env.universes.nodes[id]
-        n.tag == LZero && return "0"
-        n.tag == LParam && return digest(("param", qualified(c.env, n.a)))
-        n.tag == LSucc && return digest(("succ", fingerprintlevel(c, n.a)))
+        if n.tag == LZero
+            return "0"
+        end
+        if n.tag == LParam
+            return digest(("param", qualified(c.env, n.a)))
+        end
+        if n.tag == LSucc
+            return digest(("succ", fingerprintlevel(c, n.a)))
+        end
         a, b = fingerprintlevel(c, n.a), fingerprintlevel(c, n.b)
-        n.tag == LMax && return digest(("max", minmax(a, b)))
-        digest(("imax", a, b))
+        if n.tag == LMax
+            return digest(("max", minmax(a, b)))
+        end
+        return digest(("imax", a, b))
     end
 end
 
 function fingerprintexprfields(c::FingerprintContext, n)
     e = c.env
-    n.tag == Bound && return n.a
-    n.tag == SortTerm && return fingerprintlevel(c, n.a)
-    n.tag == ConstTerm && return (globalref(c, n.a), map(id -> fingerprintlevel(c, id), e.arguments[n.b]))
-    n.tag in (App, Pi, Lam) && return (fingerprintexpr(c, n.a), fingerprintexpr(c, n.b))
-    n.tag == LetTerm && return (fingerprintexpr(c, n.a), fingerprintexpr(c, n.b), fingerprintexpr(c, n.c))
-    n.tag == Proj && return (globalref(c, n.a), n.b, fingerprintexpr(c, n.c))
-    n.tag == NatLit && return (globalref(c, first(e.nat)), e.literals[n.a])
+    if n.tag == Bound
+        return n.a
+    end
+    if n.tag == SortTerm
+        return fingerprintlevel(c, n.a)
+    end
+    if n.tag == ConstTerm
+        return (globalref(c, n.a), map(id -> fingerprintlevel(c, id), e.arguments[n.b]))
+    end
+    if n.tag in (App, Pi, Lam)
+        return (fingerprintexpr(c, n.a), fingerprintexpr(c, n.b))
+    end
+    return fingerprintbindingfields(c, n)
+end
+function fingerprintbindingfields(c::FingerprintContext, n)
+    e = c.env
+    if n.tag == LetTerm
+        return (fingerprintexpr(c, n.a), fingerprintexpr(c, n.b), fingerprintexpr(c, n.c))
+    end
+    if n.tag == Proj
+        return (globalref(c, n.a), n.b, fingerprintexpr(c, n.c))
+    end
+    if n.tag == NatLit
+        return (globalref(c, first(e.nat)), e.literals[n.a])
+    end
     throw(UnmatchedPrimitive())
 end
 
 function fingerprintexpr(c::FingerprintContext, id)::String
     get!(c.terms, id) do
         n = c.env.nodes[id]
-        n.tag == Annot && return fingerprintexpr(c, n.a)
-        digest((string(n.tag), fingerprintexprfields(c, n)))
+        if n.tag == Annot
+            return fingerprintexpr(c, n.a)
+        end
+        return digest((string(n.tag), fingerprintexprfields(c, n)))
     end
 end
 
 function fingerprintnormalized(c::FingerprintContext, k, x)
     if x isa AbstractDict
-        return Tuple{String,Any}[(key, fingerprintnormalized(c, key, x[key])) for key in sort!(collect(keys(x)))]
+        return Tuple{String, Any}[(key, fingerprintnormalized(c, key, x[key])) for key in sort!(collect(keys(x)))]
     elseif x isa AbstractVector
         vals = Any[fingerprintnormalized(c, k, v) for v in x]
         if !isempty(x) && first(x) isa AbstractDict
@@ -183,21 +259,28 @@ function fingerprintnormalized(c::FingerprintContext, k, x)
     elseif k in ("name", "induct", "ctor", "levelParams", "all", "ctors") && x isa Integer
         return qualified(c.env, name(c.env, x))
     end
-    x
+    return x
 end
 
 function fingerprint(e::ExportEnv, kind, data, group)
-    c = FingerprintContext(e, Set(group), Dict{Int32,String}(), Dict{Int32,String}())
-    digest((kind, fingerprintnormalized(c, "", data)))
+    c = FingerprintContext(e, Set(group), Dict{Int32, String}(), Dict{Int32, String}())
+    return digest((kind, fingerprintnormalized(c, "", data)))
 end
-fingerprint(e::ExportEnv, kind, data::ConstantFields, group) =
-    fingerprint(e, kind, constantmetadata(kind, data), group)
+function fingerprint(e::ExportEnv, kind, data::ConstantFields, group)
+    return fingerprint(e, kind, constantmetadata(kind, data), group)
+end
 
 function enableprimitive!(e::ExportEnv, id)
     parent, label = e.parts[id]
     if parent == get(e.parts, (Int32(1), "Int"), 0)
         e.intnative[id] = Symbol(label)
         e.intctors = (e.parts[(parent, "ofNat")], e.parts[(parent, "negSucc")])
+    elseif parent == 1
+        # The certified digest covers the checked `Decidable` family. Its
+        # constructors are either `[isFalse, isTrue]` or `[intro]`.
+        decidable = e.parts[(Int32(1), "Decidable")]
+        ctors = e.families[decidable][3]
+        e.ite = length(ctors) == 1 ? (id, only(ctors), Int32(0)) : (id, ctors[1], ctors[2])
     else
         e.native[id] = Symbol(label)
     end
@@ -205,24 +288,37 @@ end
 
 function matchprimitive!(e::ExportEnv, kind, d)
     id = kind == "inductive" ? name(e, first(d["types"])["name"]) : name(e, declname(d))
-    matchprimitive!(e, kind, d, id)
+    return matchprimitive!(e, kind, d, id)
 end
-matchprimitive!(e::ExportEnv, kind::AbstractString, d::ConstantFields) =
-    matchprimitive!(e, kind, d, name(e, d.name))
+function matchprimitive!(e::ExportEnv, kind::AbstractString, d::ConstantFields)
+    return matchprimitive!(e, kind, d, name(e, d.name))
+end
 function matchprimitive!(e::ExportEnv, kind, d, id)
     path = primitivepath(e, id)
-    isnothing(path) && return
+    if isnothing(path)
+        return
+    end
     members = groupnames(e, kind, d)
     signature = try
         fingerprint(e, kind, d, members)
     catch ex
-        ex isa UnmatchedPrimitive || rethrow()
+        if !(ex isa UnmatchedPrimitive)
+            rethrow()
+        end
         return
     end
     for m in members
         e.fingerprints[m] = signature
     end
+    return acceptprimitive!(e, id, path, signature)
+end
+# Enable the primitive when its fingerprint is among those accepted for `path`.
+function acceptprimitive!(e::ExportEnv, id, path, signature)
     accepted = get(primitive_operations, path, nothing)
-    isnothing(accepted) && return
-    signature in accepted && enableprimitive!(e, id)
+    if isnothing(accepted)
+        return
+    end
+    if signature in accepted
+        enableprimitive!(e, id)
+    end
 end

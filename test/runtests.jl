@@ -12,15 +12,25 @@ function outcome(text)
         K.check(IOBuffer(text))
         return nothing
     catch err
-        err isa K.Verdict || rethrow()
+        if !(err isa K.Verdict)
+            rethrow()
+        end
         return err
     end
 end
-verdict(text) = (v = outcome(text); v === nothing ? 0 : v.code)
-verdict(x::Export; kw...) = verdict(exporttext(x; kw...))
-message(text) = (v = outcome(text); v === nothing ? "" : v.message)
+function verdict(text)
+    return (v = outcome(text); v === nothing ? 0 : v.code)
+end
+function verdict(x::Export; kw...)
+    return verdict(exporttext(x; kw...))
+end
+function message(text)
+    return (v = outcome(text); v === nothing ? "" : v.message)
+end
 
-fixturelines(file) = readlines(joinpath(@__DIR__, "fixtures", file))
+function fixturelines(file)
+    return readlines(joinpath(@__DIR__, "fixtures", file))
+end
 
 @testset "dependent identity" begin
     records = [
@@ -34,7 +44,7 @@ fixturelines(file) = readlines(joinpath(@__DIR__, "fixtures", file))
         """{"forallE":{"binderInfo":"default","body":3,"name":0,"type":0},"ie":4}""",
         """{"ie":5,"lam":{"binderInfo":"default","body":1,"name":0,"type":1}}""",
         """{"ie":6,"lam":{"binderInfo":"default","body":5,"name":0,"type":0}}""",
-        """{"def":{"name":1,"levelParams":[],"type":4,"value":6,"safety":"safe","all":[1]}}"""
+        """{"def":{"name":1,"levelParams":[],"type":4,"value":6,"safety":"safe","all":[1]}}""",
     ]
     valid = join(records, "\n")
     @test verdict(valid) == 0
@@ -54,10 +64,10 @@ function dependentredexcase(returnslocal; wrong = false)
     axiom!(x, p, prop)
     axiom!(x, f, epi!(x, ty, x₀))
     body = returnslocal ? eapp!(x, econst!(x, f), x₀) : elam!(x, x₀, x₀)
-    applied = eapp!(x, elam!(x, ty, body), returnslocal && wrong ? ty : prop)
+    applied = eapp!(x, elam!(x, ty, body), (returnslocal && wrong) ? ty : prop)
     value = returnslocal ? applied : eapp!(x, applied, wrong ? ty : econst!(x, p))
     def!(x, result, prop, value)
-    verdict(x)
+    return verdict(x)
 end
 
 @testset "checked dependent redexes" begin
@@ -87,7 +97,7 @@ function layoutuniverses!(x, A, c, c1, c2, c3, u, v, numeric, one, lu, lv, prop,
     def!(x, c1, sort1, econst!(x, A, [one, 0]))
     def!(x, c2, prop, econst!(x, A, [0, one]))
     def!(x, c3, esort!(x, lv), econst!(x, A, [lv, lu]); params = [u, v])
-    axiom!(x, numeric, Pc)
+    return axiom!(x, numeric, Pc)
 end
 
 function layoutexport()
@@ -111,7 +121,7 @@ end
 @testset "record layouts" begin
     x = layoutexport()
     @test verdict(x) == 0
-    for style in (SPACED, REVERSED, Style(pad = " "), Style(colon = " : ")), eol in ("\n", "\r\n")
+    for style in (SPACED, REVERSED, Style(; pad = " "), Style(; colon = " : ")), eol in ("\n", "\r\n")
         @test verdict(x; style, eol) == 0
     end
     @test verdict(x; final = false) == 0
@@ -131,7 +141,7 @@ end
     app = match(r"\{\"app\":\{\"arg\":\d+,\"fn\":\d+\},\"ie\":\d+\}", text).match
     @test verdict(replace(text, app => app * "junk"; count = 1)) == 1
     @test verdict(replace(text, app => app * " true"; count = 1)) == 1
-    @test verdict(replace(text, app => app[1:end-1]; count = 1)) == 1
+    @test verdict(replace(text, app => app[1:(end - 1)]; count = 1)) == 1
     @test verdict(replace(text, app => replace(app, "\"fn\":" => "\"fn\": "); count = 1)) == 0
     @test verdict(replace(text, app => replace(app, "\"ie\":" => "\"ie\":0"); count = 1)) == 1
     @test verdict(replace(text, app => replace(app, r"\"fn\":\d+" => "\"fn\":2147483647"); count = 1)) == 1
@@ -159,7 +169,7 @@ end
         return exporttext(x)
     end
     tail = "αz𝄞y"
-    for pad = (2^20-50):(2^20-20)
+    for pad in (2^20 - 50):(2^20 - 20)
         text = longname(pad, tail)
         @test verdict(text) == 0
     end
@@ -171,10 +181,17 @@ end
     # The same component spelled with and without escapes is one name, even
     # when the record straddles blocks, so two such axioms clash.
     for pad in (2^20 - 40, 2^20 - 31, 2^20 - 30, 2^20 - 29)
-        row(id, spelled) = """{"in":$id,"str":{"pre":0,"str":"$(repeat("a", pad))$spelled"}}"""
-        rows = [HEADER, row(1, "α𝄞"), row(2, "\\u03b1\\ud834\\udd1e"), """{"ie":0,"sort":0}""",
+        function row(id, spelled)
+            return """{"in":$id,"str":{"pre":0,"str":"$(repeat("a", pad))$spelled"}}"""
+        end
+        rows = [
+            HEADER,
+            row(1, "α𝄞"),
+            row(2, "\\u03b1\\ud834\\udd1e"),
+            """{"ie":0,"sort":0}""",
             """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
-            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}"""]
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}""",
+        ]
         @test occursin("duplicate", message(join(rows, "\n")))
         rows[3] = row(2, "\\u03b1\\ud834\\udd1f")
         @test verdict(join(rows, "\n")) == 0
@@ -183,8 +200,14 @@ end
 
 @testset "raw UTF-8 name components" begin
     exportname(spelling) = join(
-        [HEADER, """{"in":1,"str":{"pre":0,"str":"$spelling"}}""",
-            """{"ie":0,"sort":0}""", """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"""], "\n")
+        [
+            HEADER,
+            """{"in":1,"str":{"pre":0,"str":"$spelling"}}""",
+            """{"ie":0,"sort":0}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
+        ],
+        "\n",
+    )
     @test verdict(exportname("prefixα𝄞")) == 0
     @test verdict(exportname("prefixα\\ud834\\udd1e")) == 0
     for bytes in ([0x80], [0xc0, 0xaf], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xf0, 0x9d, 0x84])
@@ -197,14 +220,14 @@ end
     x = layoutexport()
     rows = [fixturejson(r) for r in x.rows]
     first = findfirst(startswith("{\"app\""), rows)
-    before = sum(ncodeunits, rows[1:first-1]) + first - 1
+    before = sum(ncodeunits, rows[1:(first - 1)]) + first - 1
     function padded(shift)
         pads = copy(rows)
-        pads[first-1] = " "^(2^20 - before - shift) * pads[first-1]
+        pads[first - 1] = " "^(2^20 - before - shift) * pads[first - 1]
         return join([HEADER; pads], "\n") * "\n"
     end
     # Each application record is at the block end for some shift.
-    for shift = -8:2:130
+    for shift in -8:2:130
         @test verdict(padded(shift)) == 0
     end
     mktemp() do path, io
@@ -221,7 +244,7 @@ end
         """{"il":8,"succ":0}""",
         """{"il":1,"succ":8}""",
         """{"ie":300000000,"sort":1}""",
-        """{"axiom":{"name":9,"type":300000000,"levelParams":[],"isUnsafe":false}}"""
+        """{"axiom":{"name":9,"type":300000000,"levelParams":[],"isUnsafe":false}}""",
     ]
     text = join(records, "\n")
     @test verdict(text) == 0
@@ -246,7 +269,7 @@ function sparsebinders()
     ty = epi!(x, pc, pc; name = u)
     value = elam!(x, pc, body; name = u)
     def!(x, identity, ty, value; params = [u])
-    x
+    return x
 end
 
 @testset "compact sparse binders and constants" begin
@@ -288,8 +311,10 @@ end
     @test verdict(wide([12345678, 987654321, 2147483647, 1234567, 123456789])) == 1
     @test verdict(wide([12345678, 987654321, 12345678, 1234567, 123456789])) == 1
     @test verdict(wide([11, 22, 33, 44, 44])) == 1
-    bad = replace(exporttext(wide([11, 22, 33, 44, 55])),
-        """{"app":{"arg":44,"fn":33},"ie":55}""" => """{"app":{"arg":56,"fn":33},"ie":55}""")
+    bad = replace(
+        exporttext(wide([11, 22, 33, 44, 55])),
+        """{"app":{"arg":44,"fn":33},"ie":55}""" => """{"app":{"arg":56,"fn":33},"ie":55}""",
+    )
     @test verdict(bad) == 1
 end
 
@@ -310,14 +335,16 @@ end
 function theoremcase(n; duplicate = false)
     x = Export()
     p, h, t = (name!(x, label) for label in ("P", "h", "t"))
-    params = Int[name!(x, "u$i") for i = 1:n]
+    params = Int[name!(x, "u$i") for i in 1:n]
     domain = esort!(x, isempty(params) ? 0 : lparam!(x, last(params)))
     axiom!(x, p, esort!(x, 0))
     prop = econst!(x, p)
     axiom!(x, h, prop)
-    duplicate && (params[1] = last(params))
+    if duplicate
+        (params[1] = last(params))
+    end
     thm!(x, t, epi!(x, domain, prop), elam!(x, domain, econst!(x, h)); params)
-    x
+    return x
 end
 
 @testset "compact and generic theorem parameters" begin
@@ -364,7 +391,7 @@ end
 # Two axioms whose names are spelled `first` and `second` (name record bodies).
 function twonames(first, second)
     rows = [HEADER, """{"in":1,$first}""", """{"in":2,$second}""", """{"ie":0,"sort":0}"""]
-    for id = 1:2
+    for id in 1:2
         push!(rows, """{"axiom":{"isUnsafe":false,"levelParams":[],"name":$id,"type":0}}""")
     end
     return join(rows, "\n")
@@ -386,10 +413,16 @@ end
     @test !same("\"num\":{\"i\":3000000000,\"pre\":0}", "\"num\":{\"i\":3000000001,\"pre\":0}")
     @test verdict(twonames("\"str\":{\"pre\":0,\"str\":\"α\"}", "\"str\":{\"pre\":0,\"str\":\"\\u03b2\"}")) == 0
     # The same child of different parents is a different name.
-    rows = [HEADER, """{"in":1,"str":{"pre":0,"str":"A"}}""", """{"in":2,"str":{"pre":0,"str":"B"}}""",
-        """{"in":3,"str":{"pre":1,"str":"x"}}""", """{"in":4,"str":{"pre":2,"str":"x"}}""", """{"ie":0,"sort":0}""",
+    rows = [
+        HEADER,
+        """{"in":1,"str":{"pre":0,"str":"A"}}""",
+        """{"in":2,"str":{"pre":0,"str":"B"}}""",
+        """{"in":3,"str":{"pre":1,"str":"x"}}""",
+        """{"in":4,"str":{"pre":2,"str":"x"}}""",
+        """{"ie":0,"sort":0}""",
         """{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}""",
-        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":4,"type":0}}"""]
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":4,"type":0}}""",
+    ]
     @test verdict(join(rows, "\n")) == 0
     rows[5] = """{"in":4,"str":{"pre":1,"str":"x"}}"""
     @test occursin("duplicate", message(join(rows, "\n")))
@@ -400,8 +433,16 @@ end
     @test verdict(name("\"a\\tb\\u03b1\\ud83d\\ude80\\\\\\/\\\"\\b\\f\\n\\r\"")) == 0
     @test verdict(" " * name("\"α\"") * " ") == 0
     @test verdict(HEADER * "\n" * """ { "in" : 1 , "num" : { "i" : 7 , "pre" : 0 } } """) == 0
-    for invalid in (raw""""\ud800" """, raw""""\ud800\u0041" """, raw""""\udc00" """, raw""""\u0xz1" """,
-        raw""""\u12" """, raw""""\x" """, "\"a\nb\"", "\"unterminated")
+    for invalid in (
+        raw""""\ud800" """,
+        raw""""\ud800\u0041" """,
+        raw""""\udc00" """,
+        raw""""\u0xz1" """,
+        raw""""\u12" """,
+        raw""""\x" """,
+        "\"a\nb\"",
+        "\"unterminated",
+    )
         @test verdict(name(invalid)) == 1
     end
     @test verdict(name(String(UInt8[0x22, 0xff, 0x22]))) == 1
@@ -487,31 +528,56 @@ end
     @test verdict(exporttext()) == 1
 end
 
+# f : (P → P) → P. Use the outermost bound variable below 4096 lambdas.
+function deeplambdabinder(dom, body)
+    return (; binderInfo = "default", name = 0, type = dom, body)
+end
+
+function deeplambdaprefix(n)
+    rows = Any[]
+    for (i, label) in enumerate(("P", "f", "example"))
+        push!(rows, (; var"in" = i, str = (; pre = 0, str = label)))
+    end
+    prop = (; ie = 0, sort = 0)
+    function ax(name, type)
+        return (; axiom = (; name, type, levelParams = Int[], isUnsafe = false))
+    end
+    push!(rows, prop, ax(1, 0), (; ie = 1, var"const" = (; name = 1, us = Int[])))
+    push!(rows, (; ie = 2, forallE = deeplambdabinder(1, 1)), (; ie = 3, forallE = deeplambdabinder(2, 1)))
+    push!(rows, ax(2, 3), (; ie = 4, var"const" = (; name = 2, us = Int[])), (; ie = 5, bvar = n - 1))
+    return rows
+end
+
+function deeplambdarows(bad)
+    n = 4096
+    rows = deeplambdaprefix(n)
+    body = bad ? 0 : 5
+    for i in 1:n
+        lam = 4 + 2i
+        push!(rows, (; ie = lam, lam = deeplambdabinder(1, body)), (; ie = lam + 1, app = (; fn = 4, arg = lam)))
+        body = lam + 1
+    end
+    push!(rows, (; thm = (; name = 3, type = 1, value = body, levelParams = Int[], all = [3])))
+    return rows
+end
+
+function deeplambdaexport(bad)
+    return join([HEADER; fixturejson.(deeplambdarows(bad))], "\n")
+end
 
 @testset "deep lambda body obligations" begin
-    # f : (P → P) → P. Use the outermost bound variable below 4096 lambdas.
-    function nested(bad)
-        n = 4096
-        rows = Any[]
-        for (i, label) in enumerate(("P", "f", "example"))
-            push!(rows, (; var"in" = i, str = (; pre = 0, str = label)))
-        end
-        binder(dom, body) = (; binderInfo = "default", name = 0, type = dom, body)
-        ax(name, type) = (; axiom = (; name, type, levelParams = Int[], isUnsafe = false))
-        push!(rows, (; ie = 0, sort = 0), ax(1, 0), (; ie = 1, var"const" = (; name = 1, us = Int[])),
-            (; ie = 2, forallE = binder(1, 1)), (; ie = 3, forallE = binder(2, 1)), ax(2, 3),
-            (; ie = 4, var"const" = (; name = 2, us = Int[])), (; ie = 5, bvar = n - 1))
-        body = bad ? 0 : 5
-        for i = 1:n
-            lam = 4 + 2i
-            push!(rows, (; ie = lam, lam = binder(1, body)), (; ie = lam + 1, app = (; fn = 4, arg = lam)))
-            body = lam + 1
-        end
-        push!(rows, (; thm = (; name = 3, type = 1, value = body, levelParams = Int[], all = [3])))
-        join([HEADER; fixturejson.(rows)], "\n")
-    end
-    @test verdict(nested(false)) == 0
-    @test verdict(nested(true)) == 1
+    @test verdict(deeplambdaexport(false)) == 0
+    @test verdict(deeplambdaexport(true)) == 1
+end
+
+function chainrow!(rows, row)
+    return push!(rows, fixturejson(row))
+end
+function chainaxiom!(rows, name, type)
+    return chainrow!(rows, (; axiom = (; name, type, levelParams = Int[], isUnsafe = false)))
+end
+function chainconstant!(rows, ie, name)
+    return chainrow!(rows, (; ie, var"const" = (; name, us = Int[])))
 end
 
 @testset "deep application checks its innermost argument" begin
@@ -521,34 +587,32 @@ end
         for (i, s) in enumerate(("P", "f", "h", "result"))
             push!(rows, fixturejson((; var"in" = i, str = (; pre = 0, str = s))))
         end
-        add(row) = push!(rows, fixturejson(row))
-        axiom(name, type) = add((; axiom = (; name, type, levelParams = Int[], isUnsafe = false)))
-        constant(ie, name) = add((; ie, var"const" = (; name, us = Int[])))
-        add((; ie = 0, sort = 0))
-        axiom(1, 0)
-        constant(1, 1)
-        add((; ie = 2, forallE = (; binderInfo = "default", name = 0, type = 1, body = 1)))
-        axiom(2, 2)
-        constant(3, 2)
-        axiom(3, 1)
-        constant(4, 3)
+        chainrow!(rows, (; ie = 0, sort = 0))
+        chainaxiom!(rows, 1, 0)
+        chainconstant!(rows, 1, 1)
+        chainrow!(rows, (; ie = 2, forallE = (; binderInfo = "default", name = 0, type = 1, body = 1)))
+        chainaxiom!(rows, 2, 2)
+        chainconstant!(rows, 3, 2)
+        chainaxiom!(rows, 3, 1)
+        chainconstant!(rows, 4, 3)
         return rows
     end
     function chain(leaf)
         rows = chainprefix()
-        add(row) = push!(rows, fixturejson(row))
+        function add(row)
+            return push!(rows, fixturejson(row))
+        end
         arg = leaf
-        for ie = 5:8004
+        for ie in 5:8004
             add((; ie, app = (; fn = 3, arg)))
             arg = ie
         end
         add((; thm = (; name = 4, type = 1, value = arg, levelParams = Int[], all = [4])))
-        join(rows, "\n")
+        return join(rows, "\n")
     end
     @test verdict(chain(4)) == 0
     @test verdict(chain(1)) == 1
 end
-
 
 # Even an argument erased from the codomain must be in scope and have the right type.
 function checkdeepbound(index)
@@ -560,12 +624,12 @@ function checkdeepbound(index)
     pc, qc = econst!(x, p), econst!(x, q)
     axiom!(x, f, epi!(x, pc, pc))
     ty, value = pc, eapp!(x, econst!(x, f), ebvar!(x, index))
-    for depth = 1:70
+    for depth in 1:70
         dom = depth == 70 ? pc : qc
         ty, value = epi!(x, dom, ty), elam!(x, dom, value)
     end
     thm!(x, h, ty, value)
-    verdict(x)
+    return verdict(x)
 end
 
 @testset "checked bound application arguments" begin
@@ -577,9 +641,16 @@ end
 # Names of the checked Init declarations in `nat-add-ble.ndjson`.
 function natnames(lines)
     rows = lines[2:end]
-    return (; nat = nameid(rows, "Nat"), zero = nameid(rows, "Nat", "zero"), succ = nameid(rows, "Nat", "succ"),
-        add = nameid(rows, "Nat", "add"), ble = nameid(rows, "Nat", "ble"), bool = nameid(rows, "Bool"),
-        btrue = nameid(rows, "Bool", "true"), bfalse = nameid(rows, "Bool", "false"))
+    return (;
+        nat = nameid(rows, "Nat"),
+        zero = nameid(rows, "Nat", "zero"),
+        succ = nameid(rows, "Nat", "succ"),
+        add = nameid(rows, "Nat", "add"),
+        ble = nameid(rows, "Nat", "ble"),
+        bool = nameid(rows, "Bool"),
+        btrue = nameid(rows, "Bool", "true"),
+        bfalse = nameid(rows, "Bool", "false"),
+    )
 end
 
 # Replace the definition of declaration `id` by one built from `build(export)`,
@@ -589,7 +660,7 @@ function replacedef(lines, id, build)
     y = Export(lines)
     row = build(y, parse(Int, match(r"\"type\":(\d+)", lines[i])[1]))
     rendered = [r isa AbstractString ? r : fixturejson(r) for r in y.rows[length(lines):end]]
-    return [lines[1:i-1]; rendered; fixturejson(row); lines[i+1:end]]
+    return [lines[1:(i - 1)]; rendered; fixturejson(row); lines[(i + 1):end]]
 end
 function fakedef(y, id, type, value)
     return (; def = (; all = [id], hints = "abbrev", levelParams = Int[], name = id, safety = "safe", type, value))
@@ -600,7 +671,9 @@ const NAT = natnames(NATLINES)
 
 # `fun _ _ => first` and `fun _ _ => Bool.true`, bodies different from the
 # structural recursion of `Nat.add` and `Nat.ble`.
-fakeadd(y, type) = fakedef(y, NAT.add, type, elam!(y, econst!(y, NAT.nat), elam!(y, econst!(y, NAT.nat), ebvar!(y, 1))))
+function fakeadd(y, type)
+    return fakedef(y, NAT.add, type, elam!(y, econst!(y, NAT.nat), elam!(y, econst!(y, NAT.nat), ebvar!(y, 1))))
+end
 function fakeble(y, type)
     nat = econst!(y, NAT.nat)
     return fakedef(y, NAT.ble, type, elam!(y, nat, elam!(y, nat, econst!(y, NAT.btrue))))
@@ -609,13 +682,27 @@ const FAKEADD = replacedef(NATLINES, NAT.add, fakeadd)
 const FAKEBLE = replacedef(NATLINES, NAT.ble, fakeble)
 
 # Expression builders: functions of the export and the names of the Nat library.
-natlit(n) = (x, i) -> enat!(x, n)
-plus(a, b) = (x, i) -> eapp!(x, econst!(x, i.add), a(x, i), b(x, i))
-leq(a, b) = (x, i) -> eapp!(x, econst!(x, i.ble), a(x, i), b(x, i))
-succ(a) = (x, i) -> eapp!(x, econst!(x, i.succ), a(x, i))
-zero() = (x, i) -> econst!(x, i.zero)
-symbol(s) = (x, i) -> i[s]
-boolean(b) = (x, i) -> econst!(x, b ? i.btrue : i.bfalse)
+function natlit(n)
+    return (x, i) -> enat!(x, n)
+end
+function plus(a, b)
+    return (x, i) -> eapp!(x, econst!(x, i.add), a(x, i), b(x, i))
+end
+function leq(a, b)
+    return (x, i) -> eapp!(x, econst!(x, i.ble), a(x, i), b(x, i))
+end
+function succ(a)
+    return (x, i) -> eapp!(x, econst!(x, i.succ), a(x, i))
+end
+function zero()
+    return (x, i) -> econst!(x, i.zero)
+end
+function symbol(s)
+    return (x, i) -> i[s]
+end
+function boolean(b)
+    return (x, i) -> econst!(x, b ? i.btrue : i.bfalse)
+end
 
 # An export extending `lines` with `P : D → Prop`, `h : P left` and
 # `thm t : P right := h`, where D is Nat or Bool. It also provides the Nat
@@ -637,7 +724,9 @@ function conversion(lines, domain, left, right; setup = (x, i) -> (;))
     thm!(x, t, eapp!(x, Pc, right(x, ids)), econst!(x, h))
     return x
 end
-equal(lines, a, b; domain = :nat, kw...) = verdict(conversion(lines, domain, a, b; kw...))
+function equal(lines, a, b; domain = :nat, kw...)
+    return verdict(conversion(lines, domain, a, b; kw...))
+end
 
 @testset "natural-number arithmetic" begin
     @test verdict(exporttext(Export(NATLINES))) == 0
@@ -667,7 +756,7 @@ equal(lines, a, b; domain = :nat, kw...) = verdict(conversion(lines, domain, a, 
     @test eq(boolean(true), leq(natlit(3), natlit(3)); domain = :bool) == 0
     # A deep closed sum is evaluated without recursion limits.
     function chain(n, start = natlit(1))
-        (x, i) -> foldl((acc, _) -> eapp!(x, econst!(x, i.add), acc, enat!(x, 1)), 1:n; init = start(x, i))
+        return (x, i) -> foldl((acc, _) -> eapp!(x, econst!(x, i.add), acc, enat!(x, 1)), 1:n; init = start(x, i))
     end
     @test eq(natlit(2049), chain(2048)) == 0
     @test eq(natlit(2050), chain(2048)) == 1
@@ -721,10 +810,10 @@ end
 # Lambdas over `n` natural numbers returning the one bound at index `k`,
 # applied to 1, 2, ..., n.
 function selecting(n, k)
-    (x, i) -> begin
+    return (x, i) -> begin
         body = ebvar!(x, k)
         nat = econst!(x, i.nat)
-        for _ = 1:n
+        for _ in 1:n
             body = elam!(x, nat, body)
         end
         foldl((f, a) -> eapp!(x, f, enat!(x, a)), 1:n; init = body)
@@ -741,13 +830,15 @@ end
 # `g : Nat → ... → Nat` with n arguments; `g 1 ... n` built twice, the second
 # time with the argument at `position` replaced by `other`.
 function wide(n, position, other)
-    setup(x, i) = begin
+    function setup(x, i)
         nat, g = i.nat, name!(x, "g")
         type = foldl((body, _) -> epi!(x, econst!(x, nat), body), 1:n; init = econst!(x, nat))
         axiom!(x, g, type)
-        (; g = econst!(x, g))
+        return (; g = econst!(x, g))
     end
-    spine(skip) = (x, i) -> foldl((f, a) -> eapp!(x, f, enat!(x, a == skip ? other : a)), 1:n; init = i.g)
+    function spine(skip)
+        return (x, i) -> foldl((f, a) -> eapp!(x, f, enat!(x, a == skip ? other : a)), 1:n; init = i.g)
+    end
     return equal(NATLINES, spine(0), spine(position); setup)
 end
 
@@ -772,7 +863,7 @@ function capturetheorems!(x, Pc, Rc, h, t, ac, bc, wrong)
     value = econst!(x, h)
     aux = name!(x, "aux")
     thm!(x, aux, htype, value)
-    thm!(x, t, eapp!(x, Rc, wrong ? second : first), econst!(x, aux))
+    return thm!(x, t, eapp!(x, Rc, wrong ? second : first), econst!(x, aux))
 end
 
 function capturecase(wrong)
@@ -826,18 +917,23 @@ end
 # confined to the first occurrence of `field` within the selected section.
 function tamperfield(row, section, field, delta)
     start = findfirst("\"$section\":[", row)
-    start === nothing && error("missing $section")
+    if start === nothing
+        error("missing $section")
+    end
     r = findnext(Regex("\\\"$field\\\":(\\d+)"), row, last(start))
-    r === nothing && error("missing $field")
+    if r === nothing
+        error("missing $field")
+    end
     old = row[r]
     n = parse(Int, split(old, ':')[2])
-    return row[1:first(r)-1] * "\"$field\":$(n + delta)" * row[last(r)+1:end]
+    return row[1:(first(r) - 1)] * "\"$field\":$(n + delta)" * row[(last(r) + 1):end]
 end
 
 @testset "parameterized nested recursors" begin
     rows = fixturelines("param-tree.ndjson")
     @test verdict(join(rows, "\n")) == 0
-    i = only(findall(r -> startswith(r, "{\"inductive\":") && occursin("\"numNested\":1", r), rows))
+    isinductive(r) = startswith(r, "{\"inductive\":") && occursin("\"numNested\":1", r)
+    i = only(findall(isinductive, rows))
     rows[i] = tamperfield(rows[i], "recs", "numParams", -1)
     @test verdict(join(rows, "\n")) == 1
 end
@@ -853,7 +949,8 @@ end
 @testset "mutual recursors with nested containers and indices" begin
     rows = fixturelines("mutual-tree.ndjson")
     @test verdict(join(rows, "\n")) == 0
-    groups = findall(r -> startswith(r, "{\"inductive\":") && occursin(r"\"types\":\[\{[^}]*\},\{", r), rows)
+    ismutual(r) = startswith(r, "{\"inductive\":") && occursin(r"\"types\":\[\{[^}]*\},\{", r)
+    groups = findall(ismutual, rows)
     @test length(groups) == 2
     for i in groups
         bad = copy(rows)
@@ -946,7 +1043,7 @@ function dependentfingerprint(dependency)
         ids = K.groupnames(e, kind, d)
         hash = K.fingerprint(e, kind, d, ids)
         e.fingerprints[only(ids)] = hash
-        push!(hashes, hash)
+        return push!(hashes, hash)
     end
     return last(hashes)
 end
@@ -957,10 +1054,21 @@ end
 
 # These compact exports encode past soundness failures. Fixtures are not part of the explicit precompile workload.
 @testset "proofs, projections, recursors and cache contexts" begin
-    good = ("104_proofIrrelevance", "106_proofIrrelevanceWhnf", "107_proofIrrelevanceUnderBinder",
-        "098_projRed", "discarded-argument-match")
-    bad = ("105_proofIrrelevanceBad", "056_reduceCtorType.mk", "proj-of-param-prop",
-        "eta-ctor-alias", "rec-rule-wrong-arg", "open-term-cache-context")
+    good = (
+        "104_proofIrrelevance",
+        "106_proofIrrelevanceWhnf",
+        "107_proofIrrelevanceUnderBinder",
+        "098_projRed",
+        "discarded-argument-match",
+    )
+    bad = (
+        "105_proofIrrelevanceBad",
+        "056_reduceCtorType.mk",
+        "proj-of-param-prop",
+        "eta-ctor-alias",
+        "rec-rule-wrong-arg",
+        "open-term-cache-context",
+    )
     for name in good
         @test verdict(read(joinpath(@__DIR__, "fixtures", "regression-$name.ndjson"), String)) == 0
     end
@@ -977,8 +1085,9 @@ function integercase(op, a, b, expected)
     names = lines[2:end]
     x = Export(lines)
     int = econst!(x, nameid(names, "Int"))
-    ctor(n) = eapp!(x, econst!(x, nameid(names, "Int", n < 0 ? "negSucc" : "ofNat")),
-        enat!(x, n < 0 ? -n - 1 : n))
+    function ctor(n)
+        return eapp!(x, econst!(x, nameid(names, "Int", n < 0 ? "negSucc" : "ofNat")), enat!(x, n < 0 ? -n - 1 : n))
+    end
     fn = econst!(x, nameid(names, "Int", op))
     result = op == "neg" ? eapp!(x, fn, ctor(a)) : eapp!(x, fn, ctor(a), ctor(b))
     P, h, t = name!(x, "integerTestP"), name!(x, "integerTestH"), name!(x, "integerTestT")
@@ -1007,16 +1116,27 @@ function pairexport(left, right; projected = false)
     prodname = nameid(names, "Prod")
     prod = eapp!(x, econst!(x, prodname, [0, 0]), nat, nat)
     mk = econst!(x, nameid(names, "Prod", "mk"), [0, 0])
-    pair(v) = eapp!(x, mk, nat, nat, enat!(x, v[1]), enat!(x, v[2]))
-    select(v) = projected ? eproj!(x, prodname, pair(v), 0) : pair(v)
+    function pair(v)
+        return eapp!(x, mk, nat, nat, enat!(x, v[1]), enat!(x, v[2]))
+    end
+    function select(v)
+        return projected ? eproj!(x, prodname, pair(v), 0) : pair(v)
+    end
+    return pairtheorem!(x, projected ? nat : prod, select(left), select(right))
+end
+
+# `P right` proved by the axiom `h : P left`, for `P : domain → Prop`.
+function pairtheorem!(x, domain, left, right)
     P, h, t = name!(x, "pairTestP"), name!(x, "pairTestH"), name!(x, "pairTestT")
-    axiom!(x, P, epi!(x, projected ? nat : prod, esort!(x, 0)))
+    axiom!(x, P, epi!(x, domain, esort!(x, 0)))
     pc = econst!(x, P)
-    axiom!(x, h, eapp!(x, pc, select(left)))
-    thm!(x, t, eapp!(x, pc, select(right)), econst!(x, h))
+    axiom!(x, h, eapp!(x, pc, left))
+    thm!(x, t, eapp!(x, pc, right), econst!(x, h))
     return x
 end
-paircase(left, right; projected = false) = verdict(pairexport(left, right; projected))
+function paircase(left, right; projected = false)
+    return verdict(pairexport(left, right; projected))
+end
 
 @testset "constructor data fields and projections" begin
     @test paircase((4, 9), (4, 9)) == 0
@@ -1048,7 +1168,7 @@ end
     major = K.mkvar(e, 0, family)
     @test K.issort(e, K.projtype(e, box, Int32(0), major))
     t = K.projtype(e, box, Int32(1), major)
-    @test K.isproj(e, t) && K.projsource(e, t) == major && K.projindex(e, t) == 0
+    @test (K.isproj(e, t) && K.projsource(e, t) == major && K.projindex(e, t) == 0)
 end
 
 # Generated from DeepProjection.lean and DeepProjectionProof.lean with
@@ -1071,7 +1191,7 @@ end
     box, ctor = Int32[2, 3]
     family = node(K.Node(K.ConstTerm, box, 1))
     deep = bound(66)
-    for _ = 1:65
+    for _ in 1:65
         deep = pi(prop, deep)
     end
     # The proof field reads P but not the preceding data field X.
@@ -1082,7 +1202,7 @@ end
     param = K.mkvar(e, 0, K.mksort(e, K.ZERO))
     ty = K.applyval(e, K.mkconst(e, box, K.NOLEVELS), param)
     field = K.projtype(e, box, Int32(1), K.mkvar(e, 1, ty))
-    @test K.isbinder(e, field) && K.valuesort(e, field) == K.ZERO
+    @test (K.isbinder(e, field) && K.valuesort(e, field) == K.ZERO)
     # A proof field that actually depends on X may not be projected past it.
     e = K.ExportEnv()
     K.enterparams!(e, K.NOLEVELS)
@@ -1143,6 +1263,223 @@ function applyall(e, head, args...)
     return head
 end
 
+@testset "binder conversion with renamed captures" begin
+    e = skipenv()
+    e.fuel = 100000
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    bound(i) = addnode!(e, K.Bound, i)
+    sort = K.mksort(e, K.ZERO)
+    p, q = K.mkvar(e, 10, sort), K.mkvar(e, 11, sort)
+    function scope(entries)
+        env = K.EMPTY
+        for value in reverse(entries)
+            env = K.pushenv(e, env, value)
+        end
+        return env
+    end
+    # The same two locals occur at slots 0 and 1 on the left, but at
+    # slots 65 and 66 on the right. Other slots are deliberately different.
+    leftenv = scope([p, q])
+    rightentries = [K.mkvar(e, 100 + i, sort) for i in 0:66]
+    rightentries[66], rightentries[67] = p, q
+    rightenv = scope(rightentries)
+    wrongentries = copy(rightentries)
+    wrongentries[67] = p
+    wrongenv = scope(wrongentries)
+    value(id, env) = K.evaluate(e, id, env, K.IDSUB)
+    function compare(a, aenv, b, benv, expected)
+        av, bv = value(a, aenv), value(b, benv)
+        @test K.defeq(e, av, bv) == expected
+        @test K.defeq(e, bv, av) == expected
+    end
+    for tag in (K.Lam, K.Pi)
+        function binder(body)
+            return addnode!(e, tag, prop, body)
+        end
+        near, far = binder(bound(1)), binder(bound(66))
+        compare(near, leftenv, far, rightenv, true)
+        compare(near, leftenv, binder(bound(67)), rightenv, false)
+        # The freshly bound slot is not an interchangeable capture.
+        compare(binder(bound(0)), leftenv, far, rightenv, false)
+
+        # The codomain is beneath another binder, so its captured index shifts.
+        function pair(a, b)
+            return addnode!(e, K.Pi, bound(a), bound(b))
+        end
+        nearpair, farpair = binder(pair(1, 3)), binder(pair(66, 68))
+        compare(nearpair, leftenv, farpair, rightenv, true)
+        compare(nearpair, leftenv, farpair, wrongenv, false)
+        compare(nearpair, leftenv, binder(pair(67, 67)), rightenv, false)
+
+        # A let value is outside its binder; its body is inside it.
+        function letnode(index)
+            v, body = bound(index), bound(0)
+            K.addnode!(e, length(e.nodes), K.Node(K.LetTerm, prop, v, body))
+            return Int32(length(e.nodes))
+        end
+        compare(binder(letnode(1)), leftenv, binder(letnode(66)), rightenv, true)
+        compare(binder(letnode(1)), leftenv, binder(letnode(67)), rightenv, false)
+
+        c, d = Int32(2), Int32(3)
+        e.declarations[c] = K.Declaration(e.paramsid, prop, 0)
+        e.declarations[d] = K.Declaration(e.paramsid, prop, 0)
+        cn, dn = addnode!(e, K.ConstTerm, c, 1), addnode!(e, K.ConstTerm, d, 1)
+        compare(binder(cn), leftenv, binder(cn), rightenv, true)
+        compare(binder(cn), leftenv, binder(dn), rightenv, false)
+    end
+end
+
+@testset "closure sharing across weakening" begin
+    e = skipenv()
+    e.fuel = 100000
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    type = addnode!(e, K.SortTerm, K.universe!(e.universes, K.LSucc, K.ZERO))
+    bound(i) = addnode!(e, K.Bound, i)
+    sort = K.mksort(e, K.ZERO)
+    p, q = K.mkvar(e, 10, sort), K.mkvar(e, 11, sort)
+    function scope(entries)
+        env = K.EMPTY
+        for value in reverse(entries)
+            env = K.pushenv(e, env, value)
+        end
+        return env
+    end
+    nearenv = scope(vcat(fill(K.UNUSED, 18), [p, q]))
+    entries = [K.mkvar(e, 100 + i, sort) for i in 0:66]
+    entries[66], entries[67] = p, q
+    farenv = scope(entries)
+    changed = copy(entries)
+    changed[66] = q
+    changedenv = scope(changed)
+
+    nearbody, farbody, slotbody = bound(19), bound(66), bound(0)
+    # Shape construction is deliberately separate from closure creation.
+    K.alphashapes(e, nearbody, farbody)
+    K.alphashapes(e, nearbody, slotbody)
+    near = addnode!(e, K.Lam, prop, nearbody)
+    far = addnode!(e, K.Lam, prop, farbody)
+    wrongslot = addnode!(e, K.Lam, prop, slotbody)
+    wrongdomain = addnode!(e, K.Lam, type, farbody)
+    value(id, env) = K.evaluate(e, id, env, K.IDSUB)
+    a, b = value(near, nearenv), value(far, farenv)
+    @test a == b
+    @test K.defeq(e, a, b)
+    @test K.defeq(e, K.infer(e, near, nearenv, K.IDSUB, false), K.infer(e, far, farenv, K.IDSUB, false))
+    @test K.applyval(e, a, q) == p
+    @test K.applyval(e, b, q) == p
+
+    different = value(far, changedenv)
+    slot = value(wrongslot, farenv)
+    domain = value(wrongdomain, farenv)
+    @test different != a
+    @test K.applyval(e, different, q) == q
+    @test !K.defeq(e, a, different)
+    @test slot != a
+    @test K.applyval(e, slot, q) == q
+    @test !K.defeq(e, a, slot)
+    @test domain != a
+    @test !K.defeq(e, a, domain)
+end
+
+@testset "open application sharing across weakening" begin
+    e = skipenv()
+    e.fuel = 100000
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
+    sort, other = K.mksort(e, K.ZERO), K.mksort(e, one)
+    arrow1 = addnode!(e, K.Pi, prop, prop)
+    arrow2 = addnode!(e, K.Pi, prop, type)
+    f = K.mkvar(e, 3000, K.evaluate(e, arrow1, K.EMPTY, K.IDSUB))
+    g = K.mkvar(e, 3001, K.evaluate(e, arrow2, K.EMPTY, K.IDSUB))
+    arg = K.mkvar(e, 3002, sort)
+    badarg = K.mkvar(e, 3003, other)
+    function scope(size, fi, ai, fn, argument)
+        entries = fill(K.UNUSED, size)
+        entries[fi + 1], entries[ai + 1] = fn, argument
+        env = K.EMPTY
+        for value in reverse(entries)
+            env = K.pushenv(e, env, value)
+        end
+        return env
+    end
+    nearenv = scope(20, 18, 19, f, arg)
+    farenv = scope(67, 65, 66, f, arg)
+    changed = scope(67, 65, 66, g, arg)
+    badnear = scope(20, 18, 19, f, badarg)
+    badfar = scope(67, 65, 66, f, badarg)
+    bound(i) = addnode!(e, K.Bound, i)
+    near = addnode!(e, K.App, bound(18), bound(19))
+    far = addnode!(e, K.App, bound(65), bound(66))
+    K.alphashapes(e, near, far)
+
+    @test K.evaluate(e, near, nearenv, K.IDSUB) == K.applyval(e, f, arg)
+    @test K.evaluate(e, far, farenv, K.IDSUB) == K.applyval(e, f, arg)
+    @test K.infer(e, near, nearenv, K.IDSUB, false) == sort
+    @test K.infer(e, far, farenv, K.IDSUB, false) == sort
+    @test K.infer(e, near, nearenv, K.IDSUB, true) == sort
+    @test K.infer(e, far, farenv, K.IDSUB, true) == sort
+    @test K.evaluate(e, far, changed, K.IDSUB) == K.applyval(e, g, arg)
+    @test K.infer(e, far, changed, K.IDSUB, false) == other
+    @test K.infer(e, far, changed, K.IDSUB, true) == other
+
+    # Unchecked inference can determine the result type without validating
+    # the argument; the equivalent checked application must still reject it.
+    @test K.infer(e, near, badnear, K.IDSUB, false) == sort
+    @test_throws K.Verdict K.infer(e, far, badfar, K.IDSUB, true)
+end
+
+@testset "shallow application sharing in expensive declarations" begin
+    e = skipenv()
+    # No alphashapes call: shapes must be found by lookup after 2M steps.
+    e.fuel = K.DECLARATION_FUEL - 2_000_000
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
+    sort, other = K.mksort(e, K.ZERO), K.mksort(e, one)
+    arrow1 = addnode!(e, K.Pi, prop, prop)
+    arrow2 = addnode!(e, K.Pi, prop, type)
+    f = K.mkvar(e, 3100, K.evaluate(e, arrow1, K.EMPTY, K.IDSUB))
+    g = K.mkvar(e, 3101, K.evaluate(e, arrow2, K.EMPTY, K.IDSUB))
+    arg = K.mkvar(e, 3102, sort)
+    badarg = K.mkvar(e, 3103, other)
+    function scope(size, fi, ai, fn, argument)
+        entries = fill(K.UNUSED, size)
+        entries[fi + 1], entries[ai + 1] = fn, argument
+        env = K.EMPTY
+        for value in reverse(entries)
+            env = K.pushenv(e, env, value)
+        end
+        return env
+    end
+    bound(i) = addnode!(e, K.Bound, i)
+    # Different free-slot offsets, both within the small-support range.
+    nearenv, farenv = scope(4, 1, 2, f, arg), scope(10, 7, 8, f, arg)
+    changed = scope(10, 7, 8, g, arg)
+    badnear, badfar = scope(4, 1, 2, f, badarg), scope(10, 7, 8, f, badarg)
+    near = addnode!(e, K.App, bound(1), bound(2))
+    far = addnode!(e, K.App, bound(7), bound(8))
+
+    @test K.evaluate(e, near, nearenv, K.IDSUB) == K.applyval(e, f, arg)
+    fuel = e.fuel
+    @test K.evaluate(e, far, farenv, K.IDSUB) == K.applyval(e, f, arg)
+    @test e.fuel == fuel
+    @test K.evaluate(e, far, changed, K.IDSUB) == K.applyval(e, g, arg)
+    @test K.infer(e, near, nearenv, K.IDSUB, true) == sort
+    fuel = e.fuel
+    @test K.infer(e, far, farenv, K.IDSUB, true) == sort
+    @test e.fuel == fuel
+    @test K.infer(e, far, changed, K.IDSUB, true) == other
+
+    short = scope(8, 7, 0, f, arg)
+    @test_throws K.Verdict K.evaluate(e, far, short, K.IDSUB)
+
+    # Unchecked inference may skip the argument; checked inference must not.
+    @test K.infer(e, near, badnear, K.IDSUB, false) == sort
+    @test_throws K.Verdict K.infer(e, far, badfar, K.IDSUB, true)
+    @test_throws K.Verdict K.infer(e, near, badnear, K.IDSUB, true)
+end
+
 @testset "a skipped proof argument keeps the arguments its type reads" begin
     e = skipenv()
     prop = addnode!(e, K.SortTerm, K.ZERO)
@@ -1176,7 +1513,7 @@ end
     body = addnode!(e, K.Lam, type, addnode!(e, K.Lam, witness, inner))
     e.declarations[Int32(2)] = K.Declaration(e.paramsid, ty, body, 1)
     c = K.mkconst(e, Int32(2), Int32[])
-    args = [K.mkvar(e, i, K.mksort(e, K.ZERO)) for i = 0:2]
+    args = [K.mkvar(e, i, K.mksort(e, K.ZERO)) for i in 0:2]
     @test K.irrelevantargs(e, applyall(e, c, args...)) == 0b011
 end
 
@@ -1190,22 +1527,25 @@ end
     @test verdict(text) == 0
     first = "{\"app\":{\"arg\":142,\"fn\":151},\"ie\":152}"
     second = "{\"app\":{\"arg\":140,\"fn\":152},\"ie\":153}"
-    @test occursin(first, text) && occursin(second, text)
-    wrong = replace(text, first => replace(first, "\"arg\":142" => "\"arg\":140"),
-        second => replace(second, "\"arg\":140" => "\"arg\":142"))
+    @test (occursin(first, text) && occursin(second, text))
+    wrong = replace(
+        text,
+        first => replace(first, "\"arg\":142" => "\"arg\":140"),
+        second => replace(second, "\"arg\":140" => "\"arg\":142"),
+    )
     @test verdict(wrong) == 1
 end
 
 @testset "canonical leaf values after memo growth and reset" begin
     e = K.ExportEnv()
-    numbers = UInt64[0, 1, UInt64(1)<<32, typemax(UInt64), typemax(UInt64)-1]
+    numbers = UInt64[0, 1, UInt64(1) << 32, typemax(UInt64), typemax(UInt64) - 1]
     values = K.mknat.(Ref(e), numbers)
-    for i = UInt64(2):UInt64(600)
+    for i in UInt64(2):UInt64(600)
         K.mknat(e, i)
     end
-    @test all(K.mknat(e, numbers[i]) == values[i] && K.natval(e, values[i]) == numbers[i] for i in eachindex(numbers))
-    consts = [K.mkconst(e, Int32(i), Int32(mod(i, 31) + 1)) for i = 1:8200]
-    @test all(K.mkconst(e, Int32(i), Int32(mod(i, 31) + 1)) == consts[i] for i = 1:8200)
+    @test all((K.mknat(e, numbers[i]) == values[i] && K.natval(e, values[i]) == numbers[i]) for i in eachindex(numbers))
+    consts = [K.mkconst(e, Int32(i), Int32(mod(i, 31) + 1)) for i in 1:8200]
+    @test all(K.mkconst(e, Int32(i), Int32(mod(i, 31) + 1)) == consts[i] for i in 1:8200)
     @test K.mkconst(e, Int32(33), Int32(1)) != K.mkconst(e, Int32(33), Int32(2))
     K.withscratch(e) do scratch
         @test K.natval(scratch, K.mknat(scratch, UInt64(0))) == 0
@@ -1219,36 +1559,97 @@ end
 # Recreate the same environment ordinals with different local value ordinals.
 function deepcontext(e, shifted = false)
     ty = K.mksort(e, K.ZERO)
-    shifted && K.mkvar(e, 0, ty)
-    locals = [K.mkvar(e, i, ty) for i = 1:90]
+    if shifted
+        K.mkvar(e, 0, ty)
+    end
+    locals = [K.mkvar(e, i, ty) for i in 1:90]
     scope = K.EMPTY
     for value in locals
         scope = K.pushenv(e, scope, value)
     end
-    scope, locals
+    return scope, locals
 end
 
 @testset "deep environment lookup across scratch and resets" begin
     e = K.ExportEnv()
     env, locals = deepcontext(e)
     for i in (0, 15, 16, 17, 41, 42, 63, 89)
-        @test K.envget(e, env, i) == locals[end-i]
+        @test K.envget(e, env, i) == locals[end - i]
     end
     for i in (-1, 90, typemax(Int64), big(2)^64, UInt128(1) << 64)
         @test_throws K.Verdict K.envget(e, env, i)
     end
     K.withscratch(e) do scratch
         inner, values = deepcontext(scratch, true)
-        @test K.envget(scratch, inner, 42) == values[end-42]
+        @test K.envget(scratch, inner, 42) == values[end - 42]
     end
-    @test K.envget(e, env, 42) == locals[end-42]
+    @test K.envget(e, env, 42) == locals[end - 42]
     e.store.lookup_epoch = typemax(UInt32)
     K.resetvalues!(e)
     env, locals = deepcontext(e, true)
-    @test K.envget(e, env, 42) == locals[end-42]
+    @test K.envget(e, env, 42) == locals[end - 42]
     K.resetvalues!(e)
     env, locals = deepcontext(e)
-    @test K.envget(e, env, 42) == locals[end-42]
+    @test K.envget(e, env, 42) == locals[end - 42]
+end
+
+@testset "deep sparse environment agreement" begin
+    e = skipenv()
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    type = addnode!(e, K.SortTerm, K.universe!(e.universes, K.LSucc, K.ZERO))
+    sort = K.mksort(e, K.ZERO)
+    other = K.mksort(e, K.universe!(e.universes, K.LSucc, K.ZERO))
+    values = [K.mkvar(e, i, sort) for i in 0:130]
+    function scope(changes = Dict{Int, K.Value}(); count = 131)
+        env = K.EMPTY
+        for i in (count - 1):-1:0
+            env = K.pushenv(e, env, get(changes, i, values[i + 1]))
+        end
+        return env
+    end
+    base = scope()
+    different(i) = scope(Dict(i => K.mkvar(e, 1000 + i, sort)))
+    agrees(id, a, b) = K.deepagree(e, a, b, id, e.facts[id])
+
+    # The body is under one binder: its indices 64, 65, and 129 read
+    # the surrounding environment's slots 63, 64, and 128.
+    bound(i) = addnode!(e, K.Bound, i)
+    body = addnode!(e, K.App, addnode!(e, K.App, bound(64), bound(65)), bound(129))
+    binder = addnode!(e, K.Lam, prop, body)
+    @test agrees(binder, base, different(62))
+    for i in (63, 64, 128)
+        @test !agrees(binder, base, different(i))
+    end
+    @test !agrees(binder, base, scope(; count = 128))
+
+    # A long spine must not lose a deep dependency even if the analysis
+    # falls back to a conservative approximation.
+    spine = bound(128)
+    for _ in 1:512
+        spine = addnode!(e, K.App, spine, prop)
+    end
+    @test agrees(spine, base, base)
+    @test !agrees(spine, base, different(128))
+
+    # Exercise both open caches: changing an unread slot preserves the value
+    # and type, whereas changing the deep function changes both.
+    arrow1 = addnode!(e, K.Pi, prop, prop)
+    arrow2 = addnode!(e, K.Pi, prop, type)
+    f = K.mkvar(e, 2000, K.evaluate(e, arrow1, K.EMPTY, K.IDSUB))
+    g = K.mkvar(e, 2001, K.evaluate(e, arrow2, K.EMPTY, K.IDSUB))
+    arg = values[1]
+    first = scope(Dict(128 => f))
+    same = scope(Dict(128 => f, 70 => K.mkvar(e, 2002, sort)))
+    changed = scope(Dict(128 => g))
+    app = addnode!(e, K.App, bound(128), bound(0))
+    for env in (first, same)
+        @test K.evaluate(e, app, env, K.IDSUB) == K.applyval(e, f, arg)
+        @test K.infer(e, app, env, K.IDSUB, false) == sort
+    end
+    @test K.evaluate(e, app, changed, K.IDSUB) == K.applyval(e, g, arg)
+    @test K.infer(e, app, changed, K.IDSUB, false) == other
+    @test_throws K.Verdict K.evaluate(e, app, scope(; count = 128), K.IDSUB)
+    @test_throws K.Verdict K.infer(e, app, scope(; count = 128), K.IDSUB, false)
 end
 
 # Lean 4.36.0: leanexport IrrelevantArgs -- Kirr Firr Girr mkBoxed keepTrue applyTo twice
@@ -1264,7 +1665,9 @@ function irrelevantverdict(build)
     thm!(x, t, eapp!(x, econst!(x, P), right), econst!(x, h))
     return verdict(x)
 end
-const1(x, names, parts...) = econst!(x, nameid(names, parts...))
+function const1(x, names, parts...)
+    return econst!(x, nameid(names, parts...))
+end
 # A constant standing for a proof of `a = b` over Nat.
 function proofof!(x, names, label, a, b = a)
     one = lsucc!(x, 0)
@@ -1328,4 +1731,256 @@ end
     @test verdictof(short, "twice") == 1
 end
 
+# `Nat.succ` towers: a closed numeral base reduces to the exact numeral however deep the chain,
+# including through a wrapper constant that unfolds to a fresh successor, and an open base stays stuck.
+function successorenv()
+    e = skipenv()
+    e.fuel = 100_000_000
+    nat, zero, succ, wrap = Int32(1), Int32(2), Int32(3), Int32(4)
+    e.nat = (nat, zero, succ)
+    levels = K.levelsid(e, K.NOLEVELS)
+    ty = addnode!(e, K.ConstTerm, nat, levels)
+    head = addnode!(e, K.ConstTerm, succ, levels)
+    value = addnode!(e, K.App, head, addnode!(e, K.Bound, 0))
+    body = addnode!(e, K.Lam, ty, value)
+    e.declarations[wrap] = K.Declaration(e.paramsid, addnode!(e, K.Pi, ty, ty), body, 1)
+    return e,
+    K.mkconst(e, nat, levels),
+    K.mkconst(e, zero, levels),
+    K.mkconst(e, succ, levels),
+    K.mkconst(e, wrap, levels)
+end
+# Keep one intermediate prefix to check that normalizing the whole tower did not overwrite it.
+function successortower(e, base, n, succ, wrap, pattern)
+    mid = v = base
+    for i in 1:n
+        v = K.applyval(e, pattern(i) ? wrap : succ, v)
+        if i == n ÷ 2
+            (mid = v)
+        end
+    end
+    return mid, v
+end
+
+@testset "deep successor chains" begin
+    n = 30_000
+    for (pattern, start) in ((Returns(false), UInt64(0)), (isodd, typemax(UInt64)))
+        e, _, zero, succ, wrap = successorenv()
+        base = iszero(start) ? zero : K.mknat(e, start)
+        mid, top = successortower(e, base, n, succ, wrap, pattern)
+        @test K.natval(e, K.whnf(e, top)) == big(start) + n
+        @test K.natval(e, K.whnf(e, mid)) == big(start) + n ÷ 2
+    end
+    e, nat, _, succ, wrap = successorenv()
+    x = K.mkvar(e, 0, nat)
+    mid, top = successortower(e, x, n, succ, wrap, isodd)
+    for v in (top, mid)
+        w = K.whnf(e, v)
+        @test (K.isapp(e, w) && K.apphead(e, w) == succ && K.nargs(e, w) == 1)
+    end
+end
+
 include("compact_records.jl")
+
+# Lean 4.36.0: leanexport Init -- ite. The dependency-closed export of Init's `ite`.
+const ITE_LINES = fixturelines("ite.ndjson")
+const ITE_THEOREMS = count(startswith("{\"thm\""), ITE_LINES)
+
+# Check every theorem of `x` beyond the fixture's own after the adaptive threshold
+# of an expensive declaration, as a declaration that ran for millions of steps.
+function expensiveverdict(x::Export, theorems = ITE_THEOREMS)
+    seen = Ref(0)
+    try
+        K.readexport(IOBuffer(exporttext(x))) do env, kind, decl
+            if !(kind == "thm" && (seen[] += 1) > theorems)
+                return K.checkgroup!(env, kind, decl)
+            end
+            K.startdeclaration!(env)
+            env.fuel = K.DECLARATION_FUEL - 3_000_000
+            return K.checkconstant!(env, kind, decl, true)
+        end
+        return 0
+    catch err
+        if !(err isa K.Verdict)
+            rethrow()
+        end
+        return err.code
+    end
+end
+
+# Reducing this unrelated field would require an enormous number of recursor steps.
+function costlyprojectionfield!(x, names, nat)
+    rec = econst!(x, nameid(names, "Nat", "rec"), [lsucc!(x, 0)])
+    succ = econst!(x, nameid(names, "Nat", "succ"))
+    motive = elam!(x, nat, nat)
+    step = elam!(x, nat, elam!(x, nat, eapp!(x, succ, ebvar!(x, 0))))
+    return eapp!(x, rec, motive, enat!(x, 0), step, enat!(x, big(10)^30))
+end
+
+function accessorprojectioncase(wrong)
+    lines = fixturelines("mutual-tree.ndjson")
+    names = lines[2:end]
+    x = Export(lines)
+    nat = econst!(x, nameid(names, "Nat"))
+    prodname = nameid(names, "Prod")
+    prod = eapp!(x, econst!(x, prodname, [0, 0]), nat, nat)
+    mk = econst!(x, nameid(names, "Prod", "mk"), [0, 0])
+    accessor = name!(x, "projectionTestAccessor")
+    field = eproj!(x, prodname, ebvar!(x, 0), 0)
+    def!(x, accessor, epi!(x, prod, nat), elam!(x, prod, field))
+
+    costly = costlyprojectionfield!(x, names, nat)
+    left = eapp!(x, mk, nat, nat, enat!(x, 4), wrong ? costly : enat!(x, 0))
+    right = eapp!(x, mk, nat, nat, enat!(x, wrong ? 5 : 4), costly)
+    f = econst!(x, accessor)
+    pairtheorem!(x, nat, eapp!(x, f, left), eapp!(x, f, right))
+    return expensiveverdict(x, count(startswith("{\"thm\""), lines))
+end
+
+@testset "accessor projections ignore unrelated fields" begin
+    @test accessorprojectioncase(false) == 0
+    @test accessorprojectioncase(true) == 1
+end
+
+# Axioms `P : Prop` and `Q : Bool -> Prop`, with `Q` holding at both Booleans; the Boolean type
+# and its constructors are the names `bool`, `btrue` and `bfalse`.
+function itedecls!(x::Export, bool, btrue, bfalse)
+    prop, bool = esort!(x, 0), econst!(x, bool)
+    P, Q, qt, qf = (name!(x, s) for s in ("itP", "itQ", "itQT", "itQF"))
+    axiom!(x, P, prop)
+    axiom!(x, Q, epi!(x, bool, prop))
+    for (name, b) in ((qt, btrue), (qf, bfalse))
+        axiom!(x, name, eapp!(x, econst!(x, Q), econst!(x, b)))
+    end
+    return P, Q, qt, qf
+end
+
+# `Q (ite Bool P inst true false) := proof` with `inst` deciding `P` as `decided`.
+function itecase(x::Export, names, decided::Bool, proves::Bool)
+    function c(parts...)
+        return econst!(x, nameid(names, parts...))
+    end
+    ite = econst!(x, nameid(names, "ite"), [lsucc!(x, 0)])
+    P, Q, qt, qf = itedecls!(x, (nameid(names, "Bool", s...) for s in ((), ("true",), ("false",)))...)
+    prop = econst!(x, P)
+    decision = c("Bool", decided ? "true" : "false")
+    proof = name!(x, "itReflection")
+    axiom!(x, proof, eapp!(x, c("Bool", "Reflects"), decision, prop))
+    inst = eapp!(x, c("Decidable", "intro"), prop, decision, econst!(x, proof))
+    selected = eapp!(x, ite, c("Bool"), prop, inst, c("Bool", "true"), c("Bool", "false"))
+    thm!(x, name!(x, "itT"), eapp!(x, econst!(x, Q), selected), econst!(x, proves ? qt : qf))
+    return x
+end
+
+# The Init `ite` replaced by one of the same name and type that always returns its first branch.
+function fakeite()
+    x = Export(ITE_LINES)
+    names = ITE_LINES[2:end]
+    row = findrow(x.rows, "{\"def\":{\"all\":[67]")
+    @test row == length(x.rows)
+    pop!(x.rows)
+    body = ebvar!(x, 1)
+    for (type, name, info) in
+        ((10, 61, "default"), (23, 7, "default"), (105, 60, "instImplicit"), (39, 59, "default"), (2, 58, "implicit"))
+        body = elam!(x, type, body; name, info)
+    end
+    def!(x, 67, 175, body; params = [5], hints = (; regular = 3))
+    return x, names
+end
+
+@testset "registered ite selects the matching branch under expensive fuel" begin
+    names = ITE_LINES[2:end]
+    for (decided, proves) in ((true, true), (true, false), (false, false), (false, true))
+        expected = decided == proves ? 0 : 1
+        @test verdict(itecase(Export(ITE_LINES), names, decided, proves)) == expected
+        @test expensiveverdict(itecase(Export(ITE_LINES), names, decided, proves)) == expected
+    end
+end
+
+@testset "a fake ite with the same name is neither registered nor shortcut" begin
+    for (decided, proves) in ((true, true), (true, false), (false, false), (false, true))
+        x, names = fakeite()
+        # The fake always returns its first branch, even for a false decision.
+        expected = proves ? 0 : 1
+        @test verdict(itecase(x, names, decided, proves)) == expected
+        x, names = fakeite()
+        @test expensiveverdict(itecase(x, names, decided, proves)) == expected
+    end
+end
+
+# Lean 4.34.1: the genuine `Init` export of `ite` and `Bool` over the two-constructor `Decidable`, which
+# has no `Decidable.intro`. The instance is added here: `:genuine` applies `Decidable.isTrue` or
+# `Decidable.isFalse` to an axiom proof, and `:counterfeit` applies an axiom `Decidable.intro`, whose name
+# is exported before `ite`, that only has the 4.36 constructor's shape.
+const ITE_LEGACY_LINES = fixturelines("ite-4.34.1.ndjson")
+const ITE_LEGACY_THEOREMS = count(startswith("{\"thm\""), ITE_LEGACY_LINES)
+
+function axiomconst!(x::Export, name, type)
+    id = name!(x, name)
+    axiom!(x, id, type)
+    return econst!(x, id)
+end
+
+# `intro : (p : Prop) -> (b : Bool) -> Reflects b p -> Decidable p` applied to `decided`.
+function counterfeitinstance!(x::Export, names, intro, prop, decided::Bool)
+    bool, decidable = nameid(names, "Bool"), nameid(names, "Decidable")
+    reflects = name!(x, "Reflects", bool)
+    axiom!(x, reflects, epi!(x, econst!(x, bool), epi!(x, esort!(x, 0), esort!(x, 0))))
+    reflected = eapp!(x, econst!(x, reflects), ebvar!(x, 0), ebvar!(x, 1))
+    result = eapp!(x, econst!(x, decidable), ebvar!(x, 2))
+    axiom!(x, intro, epi!(x, esort!(x, 0), epi!(x, econst!(x, bool), epi!(x, reflected, result))))
+    decision = econst!(x, nameid(names, "Bool", decided ? "true" : "false"))
+    reflection = axiomconst!(x, "itReflection", eapp!(x, econst!(x, reflects), decision, prop))
+    return eapp!(x, econst!(x, intro), prop, decision, reflection)
+end
+
+function genuineinstance!(x::Export, names, prop, decided::Bool)
+    constructor = econst!(x, nameid(names, "Decidable", decided ? "isTrue" : "isFalse"))
+    claim = decided ? prop : eapp!(x, econst!(x, nameid(names, "Not")), prop)
+    return eapp!(x, constructor, prop, axiomconst!(x, "itWitness", claim))
+end
+
+# The export with the name `Decidable.intro` declared before `ite`, as a 4.36 export would, and its ID.
+function legacyexport(kind::Symbol)
+    x = Export(ITE_LEGACY_LINES)
+    if !(kind == :counterfeit)
+        return x, 0
+    end
+    before = findrow(x.rows, "{\"def\":{\"all\":[21]")
+    intro = name!(x, "intro", nameid(ITE_LEGACY_LINES[2:end], "Decidable"))
+    insert!(x.rows, before, pop!(x.rows))
+    return x, intro
+end
+
+function legacyitecase(kind::Symbol, decided::Bool, proves::Bool)
+    x, intro = legacyexport(kind)
+    names = ITE_LEGACY_LINES[2:end]
+    bool, btrue, bfalse = (nameid(names, "Bool", s...) for s in ((), ("true",), ("false",)))
+    P, Q, qt, qf = itedecls!(x, bool, btrue, bfalse)
+    prop = econst!(x, P)
+    inst = if kind == :counterfeit
+        counterfeitinstance!(x, names, intro, prop, decided)
+    else
+        genuineinstance!(x, names, prop, decided)
+    end
+    ite = econst!(x, nameid(names, "ite"), [lsucc!(x, 0)])
+    selected = eapp!(x, ite, econst!(x, bool), prop, inst, econst!(x, btrue), econst!(x, bfalse))
+    thm!(x, name!(x, "itT"), eapp!(x, econst!(x, Q), selected), econst!(x, proves ? qt : qf))
+    return x
+end
+
+@testset "Lean 4.34.1 ite selects through its genuine Decidable constructors" begin
+    for decided in (true, false), proves in (true, false)
+        expected = decided == proves ? 0 : 1
+        @test verdict(legacyitecase(:genuine, decided, proves)) == expected
+        @test expensiveverdict(legacyitecase(:genuine, decided, proves), ITE_LEGACY_THEOREMS) == expected
+    end
+end
+
+@testset "a counterfeit Decidable.intro does not decide an instance in Lean 4.34.1" begin
+    # The unknown instance leaves `ite` stuck, whichever Boolean it carries and whichever branch is claimed.
+    for decided in (true, false), proves in (true, false)
+        @test verdict(legacyitecase(:counterfeit, decided, proves)) == 1
+        @test expensiveverdict(legacyitecase(:counterfeit, decided, proves), ITE_LEGACY_THEOREMS) == 1
+    end
+end

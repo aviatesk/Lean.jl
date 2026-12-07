@@ -13,40 +13,53 @@ function enterparams!(e::ExportEnv, params::Vector{Int32})
     id = internlist!(e.parameterlists, e.parameterlistsbyid, params)
     e.params = e.parameterlistsbyid[id]
     e.paramsid = id
-    nothing
+    return nothing
 end
 function retained(e::ExportEnv)::Int
     t = e.tables
-    t.spines.count + length(t.evals) + length(t.envs) + length(t.insts) +
-    length(t.checked) + length(t.inferred) + length(t.verdicts)
+    return t.spines.count +
+           length(t.evals) +
+           length(t.envs) +
+           length(t.insts) +
+           length(t.checked) +
+           length(t.inferred) +
+           length(t.verdicts)
 end
 # Durable values die together. Clear their caches before recycling handles.
 function resetvalues!(e::ExportEnv)
     clear!(e.tables)
     clear!(e.store)
-    nothing
+    return nothing
 end
 function startdeclaration!(e::ExportEnv)
-    retained(e) > VALUE_RETENTION && resetvalues!(e)
+    if retained(e) > VALUE_RETENTION
+        resetvalues!(e)
+    end
     e.fuel = DECLARATION_FUEL
     e.probefuel = -1
     e.depth = 0
     truncate!(e.stack, 0)
     truncate!(e.exprstack, 0)
-    nothing
+    return nothing
 end
 function checkdecl!(e::ExportEnv, kind, data, checkbody = true)
     startdeclaration!(e)
-    kind in ("inductive", "quot") && return withscratch(installgroup!, e, kind, data)
-    kind in ("def", "thm", "axiom", "opaque") || decline("unsupported declaration: $kind")
-    checkconstant!(e, kind, data, checkbody)
+    if kind in ("inductive", "quot")
+        return withscratch(installgroup!, e, kind, data)
+    end
+    if !(kind in ("def", "thm", "axiom", "opaque"))
+        decline("unsupported declaration: $kind")
+    end
+    return checkconstant!(e, kind, data, checkbody)
 end
 # Compact records structurally guarantee a safe constant of their kind.
 function checkdecl!(e::ExportEnv, kind::AbstractString, data::ConstantFields, checkbody = true)
     startdeclaration!(e)
-    checkconstantfields!(e, kind, data, checkbody)
+    return checkconstantfields!(e, kind, data, checkbody)
 end
-installgroup!(e::ExportEnv, kind, data) = kind == "inductive" ? inductive!(e, data) : quotient!(e, data)
+function installgroup!(e::ExportEnv, kind, data)
+    return kind == "inductive" ? inductive!(e, data) : quotient!(e, data)
+end
 function withscratch(f, e::ExportEnv, args...)
     tables, store = e.tables, e.store
     e.tables, e.store = e.scratch, e.scratchstore
@@ -59,59 +72,99 @@ function withscratch(f, e::ExportEnv, args...)
     end
 end
 
-inputparams(e::ExportEnv, data::Dict{String,Any}) = names(e, data["levelParams"])
+function inputparams(e::ExportEnv, data::Dict{String, Any})
+    return names(e, data["levelParams"])
+end
 # The parameter names of a compact record, in a buffer valid until the next call.
 function inputparams(e::ExportEnv, data::ConstantFields)
     buf = e.parambuf
     empty!(buf)
-    for i = 1:data.nparams
+    for i in 1:(data.nparams)
         push!(buf, name(e, data.params[i]))
     end
-    buf
+    return buf
 end
-declname(data) = data["name"]
-declname(data::ConstantFields) = data.name
-decltype(data) = data["type"]
-decltype(data::ConstantFields) = data.type
-declvalue(data) = data["value"]
-declvalue(data::ConstantFields) = data.value
+function declname(data)
+    return data["name"]
+end
+function declname(data::ConstantFields)
+    return data.name
+end
+function decltype(data)
+    return data["type"]
+end
+function decltype(data::ConstantFields)
+    return data.type
+end
+function declvalue(data)
+    return data["value"]
+end
+function declvalue(data::ConstantFields)
+    return data.value
+end
 
 # Unsafe and partial declarations are not checked. Their names are recorded so that safe declarations
 # using them are rejected, and the export is declined at its end unless a rejection comes first.
-unsafedecl(::Any, ::Any) = false
+function unsafedecl(::Any, ::Any)
+    return false
+end
 function unsafedecl(kind, data::AbstractDict)
-    kind in ("def", "thm", "axiom", "opaque") || return false
-    get(data, "isUnsafe", false) != false || get(data, "safety", "safe") != "safe"
+    if !(kind in ("def", "thm", "axiom", "opaque"))
+        return false
+    end
+    return get(data, "isUnsafe", false) != false || get(data, "safety", "safe") != "safe"
 end
 # Whether a constant of this name was already declared, safely or not.
-taken(e::ExportEnv, id::Integer) = haskey(e.declarations, id) || id in e.unsafenames
+function taken(e::ExportEnv, id::Integer)
+    return haskey(e.declarations, id) || id in e.unsafenames
+end
 function deferunsafe!(e::ExportEnv, data)
-    id = name(e, declname(data))
-    id != 1 && !taken(e, id) || reject("duplicate or anonymous declaration")
+    id = freshname(e, data)
     push!(e.unsafenames, id)
     e.deferred = "unsafe or partial declaration"
-    nothing
+    return nothing
 end
-checkconstant!(e::ExportEnv, kind, data, checkbody) = checkconstantfields!(e, kind, data, checkbody)
+function checkconstant!(e::ExportEnv, kind, data, checkbody)
+    return checkconstantfields!(e, kind, data, checkbody)
+end
+function freshname(e::ExportEnv, data)
+    id = name(e, declname(data))
+    if !(id != 1 && !taken(e, id))
+        reject("duplicate or anonymous declaration")
+    end
+    return id
+end
 # Reject a constant that is missing, noting when it belongs to an unsafe declaration.
 function undeclared(e::ExportEnv, id::Int32)
-    id in e.unsafenames && reject("safe declaration uses unsafe or partial constant $id")
-    reject("undeclared constant $id")
+    if id in e.unsafenames
+        reject("safe declaration uses unsafe or partial constant $id")
+    end
+    return reject("undeclared constant $id")
+end
+function entercheckedparams!(e::ExportEnv, data)
+    params = inputparams(e, data)
+    if !(allunique(params) && !(1 in params))
+        reject("invalid universe parameters")
+    end
+    return enterparams!(e, params)
 end
 function checkconstantfields!(e::ExportEnv, kind, data, checkbody)
-    id = name(e, declname(data))
-    id != 1 && !taken(e, id) || reject("duplicate or anonymous declaration")
-    params = inputparams(e, data)
-    allunique(params) && !(1 in params) || reject("invalid universe parameters")
-    enterparams!(e, params)
+    id = freshname(e, data)
+    entercheckedparams!(e, data)
     ty = term(e, decltype(data))
     level = sortof(e, ty, EMPTY, IDSUB, true)
-    kind == "thm" && !ueq(e.universes, level, ZERO) && reject("theorem type is not a proposition")
+    if kind == "thm" && !ueq(e.universes, level, ZERO)
+        reject("theorem type is not a proposition")
+    end
     body = kind == "axiom" ? Int32(0) : term(e, declvalue(data))
-    (checkbody || kind == "def") && body != 0 && checkvalue(e, body, ty)
+    if (checkbody || kind == "def") && body != 0
+        checkvalue(e, body, ty)
+    end
     e.declarations[id] = Declaration(e.paramsid, ty, kind == "def" ? body : Int32(0), hintheight(data))
-    kind == "def" && certifyop!(e, id)
-    nothing
+    if kind == "def"
+        certifyop!(e, id)
+    end
+    return nothing
 end
 # Matching lambda and Pi domains were already checked with the declaration
 # type. Check their bodies under the same canonical locals.
@@ -119,13 +172,15 @@ function checkvalue(e::ExportEnv, body::Int32, ty::Int32)
     depth = e.depth
     checkvaluein(e, body, ty)
     e.depth = depth
-    nothing
+    return nothing
 end
 function checkvaluein(e::ExportEnv, body::Int32, ty::Int32)
     env = EMPTY
     while true
         b, t = e.nodes[body], e.nodes[ty]
-        b.tag == Lam && t.tag == Pi && b.a == t.a || break
+        if !(b.tag == Lam && t.tag == Pi && b.a == t.a)
+            break
+        end
         tick!(e)
         dom = evaluate(e, b.a, env, IDSUB)
         x = binderlocal(e, dom)
@@ -134,12 +189,17 @@ function checkvaluein(e::ExportEnv, body::Int32, ty::Int32)
         body, ty = b.b, t.b
     end
     actual = infer(e, body, env, IDSUB, true)
-    defeq(e, actual, evaluate(e, ty, env, IDSUB)) || reject("type mismatch at expression $(body-1)")
+    if !defeq(e, actual, evaluate(e, ty, env, IDSUB))
+        reject("type mismatch at expression $(body-1)")
+    end
+    return nothing
 end
 function hintheight(data)::Int
     hint = get(data, "hints", "opaque")
-    hint isa AbstractDict && return Int(nat(hint["regular"])) + 1
-    hint == "abbrev" ? typemax(Int) : 0
+    if hint isa AbstractDict
+        return Int(nat(hint["regular"])) + 1
+    end
+    return hint == "abbrev" ? typemax(Int) : 0
 end
 hintheight(data::ConstantFields)::Int = data.hint
 
@@ -151,9 +211,13 @@ function onlargestack(f)
     try
         fetch(task)
     catch err
-        err isa TaskFailedException || rethrow()
+        if !(err isa TaskFailedException)
+            rethrow()
+        end
         cause = err.task.exception
-        cause isa StackOverflowError && decline("stack limit")
+        if cause isa StackOverflowError
+            decline("stack limit")
+        end
         throw(cause)
     end
 end

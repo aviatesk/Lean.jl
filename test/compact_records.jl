@@ -12,20 +12,32 @@ end
 
 # `axiom P : Prop`, `axiom h : P` and a constant `c : (A : Sort _) -> P := fun A => h`
 # of the given kind with `n` universe parameters.
+function constantrecord!(x, kind, c, ty, val; params, hints, safety, unsafe)
+    if kind == "def"
+        def!(x, c, ty, val; params, hints, safety)
+    end
+    if kind == "opaque"
+        opaque!(x, c, ty, val; params, unsafe)
+    end
+    if kind == "thm"
+        thm!(x, c, ty, val; params)
+    end
+    return x
+end
+
 function constantexport(kind; n = 0, duplicate = false, hints = "abbrev", safety = "safe", unsafe = false)
     x = Export()
     p, h, c = (name!(x, s) for s in ("P", "h", "c"))
-    params = Int[name!(x, "u$i") for i = 1:n]
+    params = Int[name!(x, "u$i") for i in 1:n]
     domain = esort!(x, isempty(params) ? 0 : lparam!(x, last(params)))
     axiom!(x, p, esort!(x, 0))
     prop = econst!(x, p)
     axiom!(x, h, prop)
-    duplicate && (params[1] = last(params))
+    if duplicate
+        (params[1] = last(params))
+    end
     ty, val = epi!(x, domain, prop), elam!(x, domain, econst!(x, h))
-    kind == "def" && def!(x, c, ty, val; params, hints, safety)
-    kind == "opaque" && opaque!(x, c, ty, val; params, unsafe)
-    kind == "thm" && thm!(x, c, ty, val; params)
-    return x
+    return constantrecord!(x, kind, c, ty, val; params, hints, safety, unsafe)
 end
 
 @testset "compact constant records" begin
@@ -185,31 +197,44 @@ end
     @test verdict(unsafeuseexport(; use = false, opaque = true)) == 2
 end
 
-unsafedefrecord(name) =
-    "{\"def\":{\"all\":[$name],\"hints\":\"opaque\",\"levelParams\":[],\"name\":$name," *
-    "\"safety\":\"unsafe\",\"type\":1,\"value\":1}}"
+function unsafedefrecord(name)
+    return "{\"def\":{\"all\":[$name],\"hints\":\"opaque\",\"levelParams\":[],\"name\":$name," *
+           "\"safety\":\"unsafe\",\"type\":1,\"value\":1}}"
+end
 
-# `False` with its recursor, optionally preceded or followed by an unsafe definition named like `name`
+# `False` with its recursor.
+const FALSE_EXPORT_ROWS = [
+    HEADER,
+    "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"False\"}}",
+    "{\"ie\":0,\"sort\":0}",
+    "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"rec\"}}",
+    "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"u\"}}",
+    "{\"il\":1,\"param\":3}",
+    "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"motive\"}}",
+    "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"t\"}}",
+    "{\"const\":{\"name\":1,\"us\":[]},\"ie\":1}",
+    "{\"ie\":2,\"sort\":1}",
+    "{\"forallE\":{\"binderInfo\":\"default\",\"body\":2,\"name\":5,\"type\":1},\"ie\":3}",
+    "{\"bvar\":1,\"ie\":4}",
+    "{\"bvar\":0,\"ie\":5}",
+    "{\"app\":{\"arg\":5,\"fn\":4},\"ie\":6}",
+    "{\"forallE\":{\"binderInfo\":\"default\",\"body\":6,\"name\":5,\"type\":1},\"ie\":7}",
+    "{\"forallE\":{\"binderInfo\":\"default\",\"body\":7,\"name\":4,\"type\":3},\"ie\":8}",
+]
+
+const FALSE_EXPORT_GROUP =
+    "{\"inductive\":{\"ctors\":[],\"recs\":[{\"all\":[1],\"isUnsafe\":false,\"k\":false," *
+    "\"levelParams\":[3],\"name\":2,\"numIndices\":0,\"numMinors\":0,\"numMotives\":1," *
+    "\"numParams\":0,\"rules\":[],\"type\":8}],\"types\":[{\"all\":[1],\"ctors\":[]," *
+    "\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":false,\"levelParams\":[],\"name\":1," *
+    "\"numIndices\":0,\"numNested\":0,\"numParams\":0,\"type\":0}]}}"
+
+# Optionally preceded or followed by an unsafe definition named like `name`
 # (1 is `False`, 2 is `False.rec`, 3 is another name, 0 is anonymous).
 function falseexport(name; before = false)
     unsafedef = unsafedefrecord(name)
-    rows = [HEADER,
-        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"False\"}}", "{\"ie\":0,\"sort\":0}",
-        "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"rec\"}}", "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"u\"}}",
-        "{\"il\":1,\"param\":3}", "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"motive\"}}",
-        "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"t\"}}", "{\"const\":{\"name\":1,\"us\":[]},\"ie\":1}",
-        "{\"ie\":2,\"sort\":1}",
-        "{\"forallE\":{\"binderInfo\":\"default\",\"body\":2,\"name\":5,\"type\":1},\"ie\":3}",
-        "{\"bvar\":1,\"ie\":4}", "{\"bvar\":0,\"ie\":5}", "{\"app\":{\"arg\":5,\"fn\":4},\"ie\":6}",
-        "{\"forallE\":{\"binderInfo\":\"default\",\"body\":6,\"name\":5,\"type\":1},\"ie\":7}",
-        "{\"forallE\":{\"binderInfo\":\"default\",\"body\":7,\"name\":4,\"type\":3},\"ie\":8}"]
-    group =
-        "{\"inductive\":{\"ctors\":[],\"recs\":[{\"all\":[1],\"isUnsafe\":false,\"k\":false," *
-        "\"levelParams\":[3],\"name\":2,\"numIndices\":0,\"numMinors\":0,\"numMotives\":1," *
-        "\"numParams\":0,\"rules\":[],\"type\":8}],\"types\":[{\"all\":[1],\"ctors\":[]," *
-        "\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":false,\"levelParams\":[],\"name\":1," *
-        "\"numIndices\":0,\"numNested\":0,\"numParams\":0,\"type\":0}]}}"
-    return join([rows; before ? [unsafedef, group] : [group, unsafedef]], "\n") * "\n"
+    tail = before ? [unsafedef, FALSE_EXPORT_GROUP] : [FALSE_EXPORT_GROUP, unsafedef]
+    return join([FALSE_EXPORT_ROWS; tail], "\n") * "\n"
 end
 
 @testset "unsafe declarations reject duplicate and anonymous names" begin

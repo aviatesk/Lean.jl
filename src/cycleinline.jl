@@ -14,18 +14,22 @@ function inlineparts(def)
     end
     params = map(p -> p isa Expr ? p.args[1] : p, sig.args[2:end])
     types = map(p -> p isa Expr ? p.args[2] : nothing, sig.args[2:end])
-    sig.args[1], params, types, rettype, body
+    return sig.args[1], params, types, rettype, body
 end
 
 # `ex` with every `return x` replaced by an assignment to `result` and a jump to `done`.
 function leavewith(ex, result, done)
-    ex isa Expr || return ex
-    ex.head in (:function, :->, :macro) && return ex
+    if !(ex isa Expr)
+        return ex
+    end
+    if ex.head in (:function, :->, :macro)
+        return ex
+    end
     if ex.head === :return
         value = isempty(ex.args) ? nothing : leavewith(ex.args[1], result, done)
         return Expr(:block, :($result = $value), Expr(:symbolicgoto, done))
     end
-    Expr(ex.head, map(a -> leavewith(a, result, done), ex.args)...)
+    return Expr(ex.head, map(a -> leavewith(a, result, done), ex.args)...)
 end
 
 # The expansion of a call: `body` run with its parameters bound to the call-site expressions `args`.
@@ -38,7 +42,7 @@ function inlinebody(params, types, rettype, body, args)
     value = rettype === nothing ? result : :($result::$rettype)
     run = :($result = $(leavewith(body, result, done)))
     steps = [bound; locals; :(local $result); run; Expr(:symboliclabel, done); value]
-    Expr(:let, Expr(:block), Expr(:block, steps...))
+    return Expr(:let, Expr(:block), Expr(:block, steps...))
 end
 
 macro cycleinline(def)
@@ -46,5 +50,5 @@ macro cycleinline(def)
     args = [Symbol(:arg, i) for i in eachindex(params)]
     parts = (params, types, QuoteNode(rettype), QuoteNode(body))
     expander = Expr(:macro, Expr(:call, name, args...), :(inlinebody($(parts...), [$(args...)])))
-    esc(Expr(:block, :(@inline $def), expander))
+    return esc(Expr(:block, :(@inline $def), expander))
 end

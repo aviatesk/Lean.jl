@@ -4,15 +4,27 @@
 
 const WORKLOAD_DIR = joinpath(dirname(@__DIR__), "test", "fixtures")
 const WORKLOAD =
-    joinpath.(WORKLOAD_DIR,
-        ("indexed-alias.ndjson", "list-rules.ndjson", "mutual-tree.ndjson", "nat-add-ble.ndjson",
-            "param-tree.ndjson", "quot-lift-reduction.ndjson"))
+    joinpath.(
+        WORKLOAD_DIR,
+        (
+            "indexed-alias.ndjson",
+            "list-rules.ndjson",
+            "mutual-tree.ndjson",
+            "nat-add-ble.ndjson",
+            "param-tree.ndjson",
+            "quot-lift-reduction.ndjson",
+        ),
+    )
 foreach(include_dependency, WORKLOAD)
 include_dependency(joinpath(@__DIR__, "primitive_signatures.toml"))
 
 function runworkload()
     for file in WORKLOAD
-        main([file]) == 0 || error("precompile workload failed: $file")
+        if !(main([file]) == 0)
+            error("precompile workload failed: $file")
+        end
     end
 end
-ccall(:jl_generating_output, Cint, ()) == 1 && runworkload()
+if ccall(:jl_generating_output, Cint, ()) == 1
+    runworkload()
+end

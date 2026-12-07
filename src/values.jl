@@ -16,21 +16,29 @@ end
 # A value handle. Handle zero names no value. Handles are primitive so that
 # calls pass them in registers.
 primitive type Value 32 end
-Value(i::Integer) = reinterpret(Value, i % Int32)
+function Value(i::Integer)
+    return reinterpret(Value, i % Int32)
+end
 ordinal(v::Value)::Int32 = reinterpret(Int32, v)
 const NONE = Value(0)
 # A marker compared only by identity; no kernel term evaluates to one.
 const NOUNFOLD = Value(1)
 # Placeholder for environment slots a closure never reads.
 const UNUSED = Value(2)
-isnone(v::Value) = iszero(ordinal(v))
+function isnone(v::Value)
+    return iszero(ordinal(v))
+end
 
 # An interned environment handle. Handle zero is the empty environment.
 primitive type Env 32 end
-Env(i::Integer) = reinterpret(Env, i % Int32)
+function Env(i::Integer)
+    return reinterpret(Env, i % Int32)
+end
 ordinal(env::Env)::Int32 = reinterpret(Int32, env)
 const EMPTY = Env(0)
-Base.isempty(env::Env) = iszero(ordinal(env))
+function Base.isempty(env::Env)
+    return iszero(ordinal(env))
+end
 
 # Value kinds.
 const KSORT = 0x01
@@ -70,8 +78,9 @@ struct Rec
     c::Int32
     d::Int32
 end
-Rec(kind::UInt8, open::Bool, a::Integer, b::Integer = 0, c::Integer = 0, d::Integer = 0) =
-    Rec(kind, open, false, false, a, b, c, d)
+function Rec(kind::UInt8, open::Bool, a::Integer, b::Integer = 0, c::Integer = 0, d::Integer = 0)
+    return Rec(kind, open, false, false, a, b, c, d)
+end
 
 # An interned environment node: index 0 is `head`, the rest is `tail`.
 # The grandparent link halves a lookup's chain walk. The sign of `sizeopen`
@@ -118,32 +127,54 @@ mutable struct Store
     bignats::Vector{BigInt}
 end
 function Store(n::Int = 1 << 16)
-    st = Store(Memory{Rec}(undef, n), nonevalues(n), nonevalues(n),
-        nonevalues(n), nonevalues(n), fill!(Memory{UInt64}(undef, LOCAL_HISTORY), 0), 0,
-        Memory{Value}(undef, 4n), 0, Memory{EnvRec}(undef, n), 0,
-        fill!(Memory{DeepLookup}(undef, DEEP_LOOKUP_SLOTS), EMPTY_LOOKUP), UInt32(1), BigInt[])
-    addsentinels!(st)
+    st = Store(
+        Memory{Rec}(undef, n),
+        nonevalues(n),
+        nonevalues(n),
+        nonevalues(n),
+        nonevalues(n),
+        fill!(Memory{UInt64}(undef, LOCAL_HISTORY), 0),
+        0,
+        Memory{Value}(undef, 4n),
+        0,
+        Memory{EnvRec}(undef, n),
+        0,
+        fill!(Memory{DeepLookup}(undef, DEEP_LOOKUP_SLOTS), EMPTY_LOOKUP),
+        UInt32(1),
+        BigInt[],
+    )
+    return addsentinels!(st)
 end
 # Small stores grow faster to avoid repeated copying; large ones double to
 # bound unused capacity.
-grownsize(n::Int) = n < 1 << 20 ? 8n : 2n
+function grownsize(n::Int)
+    return n < 1 << 20 ? 8n : 2n
+end
 # Clear an all-zero sentinel range in an untraced array.
 function zerofill!(a::Memory{T}, offset::Int = 0, count::Int = length(a) - offset) where {T}
-    isbitstype(T) || throw(ArgumentError("raw clearing requires pointer-free elements"))
-    0 <= offset <= length(a) && 0 <= count <= length(a) - offset || throw(BoundsError(a))
+    if !(isbitstype(T))
+        throw(ArgumentError("raw clearing requires pointer-free elements"))
+    end
+    if !(0 <= offset <= length(a) && 0 <= count <= length(a) - offset)
+        throw(BoundsError(a))
+    end
     GC.@preserve a begin
         start = Ptr{UInt8}(pointer(a)) + offset * sizeof(T)
         ccall(:memset, Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Csize_t), start, 0, count * sizeof(T))
     end
-    a
+    return a
 end
-zeromemory(::Type{T}, n::Int) where {T} = zerofill!(Memory{T}(undef, n))
-nonevalues(n::Int) = zeromemory(Value, n)
+function zeromemory(::Type{T}, n::Int) where {T}
+    return zerofill!(Memory{T}(undef, n))
+end
+function nonevalues(n::Int)
+    return zeromemory(Value, n)
+end
 function addsentinels!(st::Store)::Store
     @inbounds st.recs[1] = Rec(KSENTINEL, false, 0)
     @inbounds st.recs[2] = Rec(KSENTINEL, false, 0)
     st.count = 2
-    st
+    return st
 end
 # Forget every value and environment. Memo columns are zeroed here so that
 # new values start with unknown results.
@@ -160,7 +191,7 @@ function clear!(st::Store)
     st.count, st.nargs, st.nenvs = 0, 0, 0
     empty!(st.bignats)
     addsentinels!(st)
-    nothing
+    return nothing
 end
 
 # Value and environment creation take the checker, never the store, so that
@@ -168,10 +199,12 @@ end
 function newvalue!(e, r::Rec)::Value
     st = e.store
     n = st.count + Int32(1)
-    n > length(st.recs) && (growvalues!(e, Int(n)); st = e.store)
+    if n > length(st.recs)
+        (growvalues!(e, Int(n)); st = e.store)
+    end
     @inbounds st.recs[n] = r
     st.count = n
-    Value(n)
+    return Value(n)
 end
 @noinline function growvalues!(e, n::Int)
     st = e.store
@@ -179,42 +212,62 @@ end
     st.recs = regrow(st.recs, m, st.count)
     st.whnfs, st.cores = regrowzero(st.whnfs, m), regrowzero(st.cores, m)
     st.unfoldeds, st.tys = regrowzero(st.unfoldeds, m), regrowzero(st.tys, m)
-    nothing
+    return nothing
 end
 function regrow(old::Memory{T}, m::Int, used::Integer) where {T}
     new = Memory{T}(undef, m)
     copyto!(new, 1, old, 1, Int(used))
-    new
+    return new
 end
 function regrowzero(old::Memory{Value}, m::Int)::Memory{Value}
     n = length(old)
     new = regrow(old, m, n)
-    zerofill!(new, n)
+    return zerofill!(new, n)
 end
 
 # Accessors. Callers pass handles of the kind the field belongs to.
 rec(e, v::Value)::Rec = @inbounds e.store.recs[ordinal(v)]
 kind(e, v::Value)::UInt8 = rec(e, v).kind
 isopen(e, v::Value)::Bool = rec(e, v).open
-isapp(e, v::Value) = kind(e, v) == KAPP
-isconst(e, v::Value) = kind(e, v) == KCONST
-isproj(e, v::Value) = kind(e, v) == KPROJ
-isvar(e, v::Value) = kind(e, v) == KVAR
-issort(e, v::Value) = kind(e, v) == KSORT
-isdelayed(e, v::Value) = kind(e, v) == KDELAYED
-isnat(e, v::Value) = kind(e, v) in (KNAT, KBIGNAT)
-isstring(e, v::Value) = kind(e, v) == KSTR
-isbinder(e, v::Value) = kind(e, v) == KBINDER
+function isapp(e, v::Value)
+    return kind(e, v) == KAPP
+end
+function isconst(e, v::Value)
+    return kind(e, v) == KCONST
+end
+function isproj(e, v::Value)
+    return kind(e, v) == KPROJ
+end
+function isvar(e, v::Value)
+    return kind(e, v) == KVAR
+end
+function issort(e, v::Value)
+    return kind(e, v) == KSORT
+end
+function isdelayed(e, v::Value)
+    return kind(e, v) == KDELAYED
+end
+function isnat(e, v::Value)
+    return kind(e, v) in (KNAT, KBIGNAT)
+end
+function isstring(e, v::Value)
+    return kind(e, v) == KSTR
+end
+function isbinder(e, v::Value)
+    return kind(e, v) == KBINDER
+end
 function ispi(e, v::Value)::Bool
     r = rec(e, v)
-    r.kind == KBINDER && r.pi
+    return r.kind == KBINDER && r.pi
 end
 function islambda(e, v::Value)::Bool
     r = rec(e, v)
-    r.kind == KBINDER && !r.pi
+    return r.kind == KBINDER && !r.pi
 end
 # Spines, constants and projections carry weak head memo fields.
-hasmemo(e, v::Value) = kind(e, v) in (KAPP, KCONST, KPROJ)
+function hasmemo(e, v::Value)
+    return kind(e, v) in (KAPP, KCONST, KPROJ)
+end
 
 # Common fields.
 sortlevel(e, v::Value)::Int32 = rec(e, v).a
@@ -234,20 +287,22 @@ bindersub(e, v::Value)::Int32 = rec(e, v).d
 # Argument `j` of a spine, counted from one.
 function argument(e, v::Value, j::Integer)::Value
     r = rec(e, v)
-    @inbounds e.store.args[r.b+j]
+    @inbounds e.store.args[r.b + j]
 end
 # The arguments of a spine; none for any other value.
 function arguments(e, v::Value)
     r = rec(e, v)
     n = r.kind == KAPP ? Int(r.c) : 0
-    view(e.store.args, r.b+1:r.b+n)
+    return view(e.store.args, (r.b + 1):(r.b + n))
 end
 headval(e, v::Value)::Value = isapp(e, v) ? apphead(e, v) : v
 # The number of a numeral value.
-function natval(e, v::Value)::Union{UInt64,BigInt}
+function natval(e, v::Value)::Union{UInt64, BigInt}
     r = rec(e, v)
-    r.kind == KBIGNAT && return e.store.bignats[r.a]
-    UInt64(reinterpret(UInt32, r.a)) << 32 | UInt64(reinterpret(UInt32, r.b))
+    if r.kind == KBIGNAT
+        return e.store.bignats[r.a]
+    end
+    return UInt64(reinterpret(UInt32, r.a)) << 32 | UInt64(reinterpret(UInt32, r.b))
 end
 
 # Memo columns.
@@ -255,10 +310,18 @@ getwhnf(e, v::Value)::Value = @inbounds e.store.whnfs[ordinal(v)]
 getcore(e, v::Value)::Value = @inbounds e.store.cores[ordinal(v)]
 getunfolded(e, v::Value)::Value = @inbounds e.store.unfoldeds[ordinal(v)]
 gettype(e, v::Value)::Value = @inbounds e.store.tys[ordinal(v)]
-setwhnf!(e, v::Value, r::Value) = (@inbounds e.store.whnfs[ordinal(v)] = r; r)
-setcore!(e, v::Value, r::Value) = (@inbounds e.store.cores[ordinal(v)] = r; r)
-setunfolded!(e, v::Value, r::Value) = (@inbounds e.store.unfoldeds[ordinal(v)] = r; r)
-settype!(e, v::Value, r::Value) = (@inbounds e.store.tys[ordinal(v)] = r; r)
+function setwhnf!(e, v::Value, r::Value)
+    return (@inbounds e.store.whnfs[ordinal(v)] = r; r)
+end
+function setcore!(e, v::Value, r::Value)
+    return (@inbounds e.store.cores[ordinal(v)] = r; r)
+end
+function setunfolded!(e, v::Value, r::Value)
+    return (@inbounds e.store.unfoldeds[ordinal(v)] = r; r)
+end
+function settype!(e, v::Value, r::Value)
+    return (@inbounds e.store.tys[ordinal(v)] = r; r)
+end
 
 # Environments.
 envrec(e, env::Env)::EnvRec = @inbounds e.store.envs[ordinal(env)]
@@ -269,33 +332,41 @@ envtail(e, env::Env)::Env = envrec(e, env).tail
 function newenv!(e, r::EnvRec)::Env
     st = e.store
     n = st.nenvs + Int32(1)
-    n > length(st.envs) && growenvs!(e, Int(n))
+    if n > length(st.envs)
+        growenvs!(e, Int(n))
+    end
     @inbounds e.store.envs[n] = r
     e.store.nenvs = n
-    Env(n)
+    return Env(n)
 end
 @noinline function growenvs!(e, n::Int)
     st = e.store
     st.envs = regrow(st.envs, max(n, grownsize(length(st.envs))), st.nenvs)
-    nothing
+    return nothing
 end
-inenv(i::Union{Int32,Int64,UInt32,UInt64}, n::Int32) = i % UInt64 < UInt64(n)
-inenv(i::Integer, n::Int32) = 0 <= i < n
+function inenv(i::Union{Int32, Int64, UInt32, UInt64}, n::Int32)
+    return i % UInt64 < UInt64(n)
+end
+function inenv(i::Integer, n::Int32)
+    return 0 <= i < n
+end
 # The value at de Bruijn index `i` (zero-based).
 function envget(e, env::Env, i::Integer)::Value
-    inenv(i, envsize(e, env)) || reject("free de Bruijn index")
-    i >= 16 ? deepenvget(e, env, i) : envvalue(e.store.envs, env, i)
+    if !(inenv(i, envsize(e, env)))
+        reject("free de Bruijn index")
+    end
+    return i >= 16 ? deepenvget(e, env, i) : envvalue(e.store.envs, env, i)
 end
 # Read the environment chain after validating the index.
 function envvalue(envs::Memory{EnvRec}, env::Env, i::Integer)::Value
     j = ordinal(env)
-    for _ = 1:(i>>1)
+    for _ in 1:(i >> 1)
         j = ordinal((@inbounds envs[j]).skip)
     end
     if isodd(i)
         j = ordinal((@inbounds envs[j]).tail)
     end
-    (@inbounds envs[j]).head
+    return (@inbounds envs[j]).head
 end
 
 @noinline function deepenvget(e, env::Env, i::Integer)::Value
@@ -303,10 +374,12 @@ end
     key = nodeword(ordinal(env), Int32(i))
     slot = Int(mix(UInt64(0), key) & UInt64(DEEP_LOOKUP_SLOTS - 1)) + 1
     entry = @inbounds st.lookups[slot]
-    entry.epoch == st.lookup_epoch && entry.key == key && return entry.value
+    if entry.epoch == st.lookup_epoch && entry.key == key
+        return entry.value
+    end
     value = envvalue(st.envs, env, i)
     @inbounds st.lookups[slot] = DeepLookup(key, value, st.lookup_epoch)
-    value
+    return value
 end
 
 # Reserve `n` slots at the end of the argument pool, returning the offset of
@@ -314,28 +387,29 @@ end
 function pushargs!(e, n::Int)::Int
     st = e.store
     base = st.nargs
-    base + n > length(st.args) && growargs!(e, base + n)
+    if base + n > length(st.args)
+        growargs!(e, base + n)
+    end
     e.store.nargs = base + n
-    base
+    return base
 end
 @noinline function growargs!(e, n::Int)
     st = e.store
     st.args = regrow(st.args, max(n, grownsize(length(st.args))), st.nargs)
-    nothing
+    return nothing
 end
 
 # Hashing uses the CRC32C instruction where the processor has one: one
 # instruction per word, with well-spread low bits for table indexing.
 @static if Sys.ARCH === :aarch64
-    crcstep(h::UInt32, x::UInt64)::UInt32 =
-        ccall("llvm.aarch64.crc32cx", llvmcall, UInt32, (UInt32, UInt64), h, x)
+    crcstep(h::UInt32, x::UInt64)::UInt32 = ccall("llvm.aarch64.crc32cx", llvmcall, UInt32, (UInt32, UInt64), h, x)
 elseif Sys.ARCH === :x86_64
     crcstep(h::UInt32, x::UInt64)::UInt32 =
         ccall("llvm.x86.sse42.crc32.64.64", llvmcall, UInt64, (UInt64, UInt64), h, x) % UInt32
 else
     function crcstep(h::UInt32, x::UInt64)::UInt32
         y = (bitrotate(UInt64(h), 26) ⊻ x) * 0x9e3779b97f4a7c15
-        (y ⊻ (y >> 32)) % UInt32
+        return (y ⊻ (y >> 32)) % UInt32
     end
 end
 # Extend the running hash `a` by the word `b`.
@@ -350,32 +424,44 @@ mutable struct Stack{T}
     items::Memory{T}
     top::Int
 end
-Stack{T}() where {T} = Stack{T}(Memory{T}(undef, 1024), 0)
-Base.length(s::Stack) = s.top
-Base.getindex(s::Stack, i::Int) = @inbounds s.items[i]
+function Stack{T}() where {T}
+    return Stack{T}(Memory{T}(undef, 1024), 0)
+end
+function Base.length(s::Stack)
+    return s.top
+end
+function Base.getindex(s::Stack, i::Int)
+    @inbounds s.items[i]
+end
 # Room for `n` more entries above the top.
 function reserve!(s::Stack, n::Int)
-    s.top + n <= length(s.items) || growstack!(s, s.top + n)
-    nothing
+    if !(s.top + n <= length(s.items))
+        growstack!(s, s.top + n)
+    end
+    return nothing
 end
 function growstack!(s::Stack{T}, n::Int) where {T}
     items = Memory{T}(undef, max(n, 2length(s.items)))
     copyto!(items, 1, s.items, 1, s.top)
-    s.items = items
+    return s.items = items
 end
 function Base.push!(s::Stack{T}, v::T) where {T}
     reserve!(s, 1)
     s.top += 1
     @inbounds s.items[s.top] = v
-    s
+    return s
 end
-truncate!(s::Stack, n::Int) = (s.top = n; nothing)
+function truncate!(s::Stack, n::Int)
+    return (s.top = n; nothing)
+end
 # The checker's own stacks, named by field, grow out of line so that hot
 # callers keep no stack object live across a call.
 function reserve!(e, t::Val{F}, n::Int) where {F}
     s = getfield(e, F)::Stack
-    s.top + n <= length(s.items) || growstack!(e, t, s.top + n)
-    nothing
+    if !(s.top + n <= length(s.items))
+        growstack!(e, t, s.top + n)
+    end
+    return nothing
 end
 @noinline growstack!(e, ::Val{F}, n::Int) where {F} = (growstack!(getfield(e, F)::Stack, n); nothing)
 function pushstack!(e, t::Val{F}, v) where {F}
@@ -383,7 +469,9 @@ function pushstack!(e, t::Val{F}, v) where {F}
     s = getfield(e, F)::Stack
     s.top += 1
     @inbounds s.items[s.top] = v
-    nothing
+    return nothing
 end
 # The entries from slot `first` to the top.
-above(s::Stack, first::Int) = view(s.items, first:s.top)
+function above(s::Stack, first::Int)
+    return view(s.items, first:(s.top))
+end

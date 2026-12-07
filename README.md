@@ -58,18 +58,27 @@ processes pinned to the same ARM64 core. Lean.jl used Julia 1.14.0-beta2 with it
 package image built before measurement. nano-lean 0.4.6 was built with its
 profile-guided `scripts/pgo.sh` and ran with its cache disabled. Both checks
 succeeded.
-Lean.jl revision measured: `b1abffa092`. The exact nano-lean commit was not recorded.
+Lean.jl revision measured: `6cfa23f3a0`. The exact nano-lean commit was not recorded.
 
 | Checker | Retired user-space instructions |
 | --- | ---: |
-| Lean.jl | 333,977,216,978 |
-| nano-lean | 338,349,952,619 |
+| Lean.jl | 321,520,049,174 |
+| nano-lean | 338,259,695,117 |
 
-### JuliaLean
+Lean.jl retired 4.9% fewer instructions than nano-lean in this run.
 
-Lean.jl commit `b1abffa092` checked the complete 4.95 GB JuliaLean `julia-base`
-export (Lean 4.34.1) in **29 min 3 s** with Julia 1.14.0-beta2 and three workers.
-The run completed with exit code 0.
+## JuliaLean verification
+
+Both runs checked the complete 4.95 GB JuliaLean `julia-base` export
+(Lean 4.34.1) with Julia 1.14.0-beta2 and exited with code 0:
+
+| Lean.jl revision | Workers | Elapsed |
+| --- | ---: | ---: |
+| `f31df18158` | 1 | 47 min 59 s |
+| `b1abffa092` | 3 | 29 min 3 s |
+
+The newer Mathlib revision above passed seven reduced JuliaLean exports but
+has not been checked against the full JuliaLean export.
 
 ```sh
 julia -O3 --min-optlevel=3 --inline=yes --startup-file=no --threads=3 \

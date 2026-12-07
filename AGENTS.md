@@ -11,7 +11,7 @@ cache. Use Julia 1.14. Use smaller inputs during development; only the full
 Mathlib comparison establishes whether the target is met.
 
 ```sh
-python3 bench/compare.py Mathlib.ndjson --metric instructions --cpu N --nano /path/to/nl-fast
+julia --startup-file=no bench/compare.jl Mathlib.ndjson --metric instructions --cpu N --nano /path/to/nl-fast
 ```
 
 Choose one generally applicable implementation based on correctness and

@@ -8,14 +8,12 @@ struct ScopeSlot
     key::UInt64
     val::UInt64
 end
-vacant(::Type{Entry}) = Entry(0,0,0)
-vacant(::Type{ScopeSlot}) = ScopeSlot(0,0)
 # Bounded recent scopes: collisions evict, but a hit matches the full key.
 struct ScopeWindow
     entries::Memory{ScopeSlot}
 end
-ScopeWindow(n::Int) = ScopeWindow(fill!(Memory{ScopeSlot}(undef,n),vacant(ScopeSlot)))
-clear!(m::ScopeWindow) = (fill!(m.entries,vacant(ScopeSlot)); nothing)
+ScopeWindow(n::Int) = ScopeWindow(zeromemory(ScopeSlot,n))
+clear!(m::ScopeWindow) = (zerofill!(m.entries); nothing)
 @inline function memoget(m::ScopeWindow,key::UInt64,h::UInt64)::UInt64
     x = @inbounds m.entries[Int(h & (length(m.entries)-1))+1]
     x.key == key ? x.val : UInt64(0)
@@ -24,18 +22,18 @@ end
     @inbounds m.entries[Int(h & (length(m.entries)-1))+1] = ScopeSlot(key,v)
     nothing
 end
-mutable struct Memo{S}
+mutable struct Memo{S<:Union{Entry,ScopeSlot}}
     entries::Memory{S}
     count::Int
     # The capacity a table starts with and returns to when recycled.
     base::Int
 end
-Memo{S}(n::Int) where S = Memo{S}(fill!(Memory{S}(undef,n),vacant(S)),0,n)
+Memo{S}(n::Int) where S = Memo{S}(zeromemory(S,n),0,n)
 Memo(n::Int=1024) = Memo{Entry}(n)
 Base.length(m::Memo) = m.count
-function clear!(m::Memo{S}) where S
+function clear!(m::Memo)
     m.count == 0 && return
-    fill!(m.entries,vacant(S))
+    zerofill!(m.entries)
     m.count = 0
     nothing
 end
@@ -47,7 +45,7 @@ pow2ceil(n::Int) = n <= 1 ? 1 : 1 << (64 - leading_zeros(n - 1))
 function recycle!(m::Memo{S}) where S
     n = max(m.base,pow2ceil(4m.count))
     n < length(m.entries) || return clear!(m)
-    m.entries = fill!(Memory{S}(undef,n),vacant(S))
+    m.entries = zeromemory(S,n)
     m.count = 0
     nothing
 end
@@ -64,8 +62,9 @@ const Key = Tuple{UInt64,UInt32}
 @inline makeslot(::Type{ScopeSlot},k::UInt64,v::UInt64) = ScopeSlot(k,v)
 
 # The payload stored under the key, or zero.
-@inline function memoget(m::Memo,key,h::UInt64)
-    entries = m.entries
+@inline memoget(m::Memo{Entry},key::Key,h::UInt64) = memopayload(m.entries,key,h)
+@inline memoget(m::Memo{ScopeSlot},key::UInt64,h::UInt64) = memopayload(m.entries,key,h)
+@inline function memopayload(entries::Memory,key,h::UInt64)
     mask = length(entries)-1
     i = (h & mask) % Int+1
     @inbounds while true
@@ -97,7 +96,7 @@ end
 end
 function grow!(m::Memo{S}) where S
     old = m.entries
-    entries = fill!(Memory{S}(undef,2length(old)),vacant(S))
+    entries = zeromemory(S,grownsize(length(old)))
     mask = length(entries)-1
     for x in old
         iszero(x.val) && continue
@@ -118,18 +117,17 @@ struct PairSlot
     val::UInt32
     epoch::UInt32
 end
-const EMPTY_PAIR = PairSlot(0,0,0)
 mutable struct PairMemo
     slots::Memory{PairSlot}
     epoch::UInt32
     count::Int
 end
-PairMemo(n::Int) = PairMemo(fill!(Memory{PairSlot}(undef,n),EMPTY_PAIR),UInt32(1),0)
+PairMemo(n::Int) = PairMemo(zeromemory(PairSlot,n),UInt32(1),0)
 Base.length(m::PairMemo) = m.count
 function clear!(m::PairMemo)
     m.epoch += UInt32(1)
     if iszero(m.epoch)
-        fill!(m.slots,EMPTY_PAIR)
+        zerofill!(m.slots)
         m.epoch = UInt32(1)
     end
     m.count = 0
@@ -155,7 +153,7 @@ end
 end
 function grow!(m::PairMemo)
     old = m.slots
-    m.slots = fill!(Memory{PairSlot}(undef,2length(old)),EMPTY_PAIR)
+    m.slots = zeromemory(PairSlot,grownsize(length(old)))
     mask = length(m.slots)-1
     for x in old
         x.epoch == m.epoch || continue
@@ -217,17 +215,17 @@ mutable struct SpineTable
     count::Int
     base::Int
 end
-SpineTable(n::Int=1 << 14) = SpineTable(fill!(Memory{UInt64}(undef,n),0),0,n)
+SpineTable(n::Int=1 << 14) = SpineTable(zeromemory(UInt64,n),0,n)
 function clear!(t::SpineTable)
     t.count == 0 && return
-    fill!(t.slots,0)
+    zerofill!(t.slots)
     t.count = 0
 end
 # As `recycle!` for a `Memo`.
 function recycle!(t::SpineTable)
     n = max(t.base,pow2ceil(4t.count))
     n < length(t.slots) || return clear!(t)
-    t.slots = fill!(Memory{UInt64}(undef,n),0)
+    t.slots = zeromemory(UInt64,n)
     t.count = 0
     nothing
 end

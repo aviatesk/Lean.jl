@@ -213,11 +213,19 @@ end
     true
 end
 
-# The caller has resolved both references and checked the next dense ID.
+# Both operands precede the next dense ID. Their cached flags combine in the
+# same way as the corresponding expression facts.
 @inline function pushdenseapp!(e::ExportEnv,fn::Int,arg::Int)
     f, a = Int32(fn + 1), Int32(arg + 1)
-    facts = applicationfacts!(e, f, a)
-    push!(e.nodes, withflags(applicationnode(e, f, a), facts))
+    fnode, anode = @inbounds e.nodes[f], e.nodes[a]
+    ff, af = @inbounds e.facts[f], e.facts[a]
+    facts = ExprFacts(ff.mask | af.mask, max(ff.support, af.support), ff.leveldependent | af.leveldependent)
+    spine = min(shortspinelength(fnode) + 0x01, SPINE_LIMIT)
+    closed = fnode.flags & anode.flags & CLOSED
+    depends = (fnode.flags | anode.flags) & (LEVELDEP | READSZERO)
+    bound = anode.tag == Bound ? anode.a + Int32(1) : Int32(0)
+    push!(e.facts, facts)
+    push!(e.nodes, Node(App, (spine << 3) | closed | depends, f, a, bound))
     nothing
 end
 @inline function fastapp!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int

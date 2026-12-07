@@ -7,7 +7,7 @@
     check ? e.paramsid : sub
 end
 
-function infer(e::ExportEnv,id::Int32,env::Env,sub::Int32,check::Bool)::Value
+@cycleinline function infer(e::ExportEnv,id::Int32,env::Env,sub::Int32,check::Bool)::Value
     n = @inbounds e.nodes[id]
     if n.tag == Bound
         v = envget(e,env,n.a)
@@ -39,6 +39,39 @@ function checkedtype(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32)::Value
     key,h = evalkey(n,id,env,infersub(e,n,IDSUB,true))
     getvalue(e,Val(:checked),key,h)
 end
+@cycleinline function inferspine(e::ExportEnv,id::Int32,env::Env,sub::Int32,check::Bool)::Value
+    base = length(e.exprstack)
+    n = @inbounds e.nodes[id]
+    while n.tag == App
+        pushstack!(e,Val(:exprstack),n.b)
+        id = n.a
+        n = @inbounds e.nodes[id]
+    end
+    last = length(e.exprstack)
+    if check && n.tag == Lam
+        t,last = inferredex(e,id,n,env,sub,e.exprstack[last]),last-1
+    else
+        t = @infer(e,id,env,sub,check)
+    end
+    for i in last:-1:base+1
+        t = inferarg(e,t,e.exprstack[i],env,sub,check)
+    end
+    truncate!(e.exprstack,base)
+    t
+end
+@cycleinline function infernode(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,check::Bool)::Value
+    tick!(e)
+    n.tag == App && return @inferspine(e,id,env,sub,check)
+    n.tag == Lam && return inferlambda(e,id,n,env,sub,check)
+    n.tag == Pi && return inferpi(e,n,env,sub,check)
+    n.tag == LetTerm && return inferlet(e,n,env,sub,check)
+    if n.tag == Proj
+        check && infer(e,n.c,env,sub,true)
+        return projtype(e,n.a,n.b,@evaluate(e,n.c,env,sub))
+    end
+    n.tag == Annot && return infer(e,n.a,env,sub,check)
+    inferleaf(e,n,sub,check)
+end
 # As in `evalopen`, a scope that agrees with the last one on every slot
 # the application reads has the same type.
 function inferopen(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,check::Bool)::Value
@@ -53,26 +86,13 @@ function inferopen(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,check::Boo
         f = @inbounds e.facts[id]
         f.support <= 64 && agree(e,previous,env,f.mask) && return Value(last % UInt32)
     end
-    v = infernode(e,id,n,env,sub,check)
+    v = @infernode(e,id,n,env,sub,check)
     memoput!(table(e,Val(:inferagrees)),key,h,UInt64(word(env)) << 32 | word(v)) &&
         growtable!(e,Val(:inferagrees))
     v
 end
 infer(e::ExportEnv,id::Integer,s::Scope,check::Bool=true) = infer(e,Int32(id),s.env,s.sub,check)
 
-function infernode(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,check::Bool)::Value
-    tick!(e)
-    n.tag == App && return inferspine(e,id,env,sub,check)
-    n.tag == Lam && return inferlambda(e,id,n,env,sub,check)
-    n.tag == Pi && return inferpi(e,n,env,sub,check)
-    n.tag == LetTerm && return inferlet(e,n,env,sub,check)
-    if n.tag == Proj
-        check && infer(e,n.c,env,sub,true)
-        return projtype(e,n.a,n.b,@evaluate(e,n.c,env,sub))
-    end
-    n.tag == Annot && return infer(e,n.a,env,sub,check)
-    inferleaf(e,n,sub,check)
-end
 # Constants, sorts and literals; kept out of line with their allocations.
 @noinline function inferleaf(e::ExportEnv,n::Node,sub::Int32,check::Bool)::Value
     n.tag == ConstTerm && return inferconst(e,n,sub,check)
@@ -173,26 +193,6 @@ function inferlet(e::ExportEnv,n::Node,env::Env,sub::Int32,check::Bool)::Value
     value = readszero(@inbounds e.nodes[n.c]) ? @evaluate(e,n.b,env,sub) : UNUSED
     infer(e,n.c,pushenv(e,env,value),sub,check)
 end
-function inferspine(e::ExportEnv,id::Int32,env::Env,sub::Int32,check::Bool)::Value
-    base = length(e.exprstack)
-    n = @inbounds e.nodes[id]
-    while n.tag == App
-        pushstack!(e,Val(:exprstack),n.b)
-        id = n.a
-        n = @inbounds e.nodes[id]
-    end
-    last = length(e.exprstack)
-    if check && n.tag == Lam
-        t,last = inferredex(e,id,n,env,sub,e.exprstack[last]),last-1
-    else
-        t = infer(e,id,env,sub,check)
-    end
-    for i in last:-1:base+1
-        t = inferarg(e,t,e.exprstack[i],env,sub,check)
-    end
-    truncate!(e.exprstack,base)
-    t
-end
 # Check the lambda under a generic local before specializing the inferred type.
 function inferredex(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,arg::Int32)::Value
     tick!(e)
@@ -223,7 +223,7 @@ function inferarg(e::ExportEnv,t::Value,arg::Int32,env::Env,sub::Int32,check::Bo
         if n.tag == Lam && ispi(e,Value(fields.b))
             checklambda(e,arg,env,sub,Value(fields.b)) || mismatch(arg)
         else
-            @defeq(e,infer(e,arg,env,sub,true),Value(fields.b)) || mismatch(arg)
+            @defeq(e,@infer(e,arg,env,sub,true),Value(fields.b)) || mismatch(arg)
         end
     end
     readszero(@inbounds e.nodes[fields.a]) || return @instpi(e,p,UNUSED)

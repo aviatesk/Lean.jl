@@ -20,7 +20,8 @@ const SAME_FUEL = 512
     keep && !e.nomemo && putflag!(e,Val(:verdicts),key,h,r)
     r
 end
-samelevels(e::ExportEnv,a::Int32,b::Int32) = a == b || samelevels(e,levellist(e,a),levellist(e,b))
+samelevels(e::ExportEnv,a::Int32,b::Int32) = a == b || unequallists(e,a,b)
+@noinline unequallists(e::ExportEnv,a::Int32,b::Int32) = samelevels(e,levellist(e,a),levellist(e,b))
 samelevels(e::ExportEnv,a::Vector{Int32},b::Vector{Int32}) =
     length(a) == length(b) && all(i->ueq(e.universes,a[i],b[i]),eachindex(a))
 sameconst(e::ExportEnv,a::Rec,b::Rec) = a.a == b.a && samelevels(e,a.b,b.b)
@@ -53,7 +54,7 @@ function sameenv(e::ExportEnv,a::Env,b::Env)::Bool
     while a != b
         !isempty(a) && !isempty(b) || return false
         ra,rb = envrec(e,a),envrec(e,b)
-        same(e,ra.head,rb.head) || return false
+        ra.head == rb.head || same(e,ra.head,rb.head) || return false
         a,b = ra.tail,rb.tail
     end
     true

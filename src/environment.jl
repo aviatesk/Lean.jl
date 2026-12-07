@@ -92,6 +92,38 @@ function Base.setindex!(t::NameTable{T},value::T,id) where T
     t.slots[id] = value
 end
 
+# Keep the direct index untraced for sparse tables with pointer-bearing entries.
+struct PooledTable{T}
+    positions::Vector{Int32}
+    items::Vector{T}
+end
+PooledTable{T}() where T = PooledTable{T}(Int32[],T[])
+@inline function Base.get(t::PooledTable,id,default)
+    1 <= id <= length(t.positions) || return default
+    i = @inbounds t.positions[id]
+    iszero(i) ? default : @inbounds t.items[i]
+end
+Base.haskey(t::PooledTable,id) = 1 <= id <= length(t.positions) && !iszero(@inbounds t.positions[id])
+@inline function Base.getindex(t::PooledTable,id)
+    haskey(t,id) || throw(KeyError(id))
+    @inbounds t.items[t.positions[id]]
+end
+function Base.setindex!(t::PooledTable{T},value::T,id) where T
+    if id > length(t.positions)
+        n = length(t.positions)
+        resize!(t.positions,max(id,2n,16))
+        fill!(@view(t.positions[n+1:end]),Int32(0))
+    end
+    i = t.positions[id]
+    if iszero(i)
+        push!(t.items,value)
+        t.positions[id] = Int32(length(t.items))
+    else
+        t.items[i] = value
+    end
+    value
+end
+
 # Exports normally allocate sequential IDs. Preserve direct indexing until
 # the first gap, then map subsequent IDs into the same compact node arrays.
 mutable struct ExportIDs
@@ -231,9 +263,9 @@ Base.@kwdef mutable struct ExportEnv
     const literals::Vector{String} = String[]
     const numbers::Dict{Int32,Union{UInt64,BigInt}} = Dict()
     const declarations::NameTable{Declaration} = NameTable{Declaration}()
-    const recursors::NameTable{RecInfo} = NameTable{RecInfo}()
+    const recursors::PooledTable{RecInfo} = PooledTable{RecInfo}()
     const structures::NameTable{StructInfo} = NameTable{StructInfo}()
-    const families::NameTable{Tuple{Int,Int,Vector{Int32}}} = NameTable{Tuple{Int,Int,Vector{Int32}}}()
+    const families::PooledTable{Tuple{Int,Int,Vector{Int32}}} = PooledTable{Tuple{Int,Int,Vector{Int32}}}()
     # Inductive family, parameter count and field count of each constructor.
     const constructors::NameTable{NTuple{3,Int32}} = NameTable{NTuple{3,Int32}}()
     # Irrelevant-argument masks by head constant and argument count, see `irrelevantargs`.
@@ -245,8 +277,8 @@ Base.@kwdef mutable struct ExportEnv
     quotmk::Int32 = 0
     quotlift::Int32 = 0
     quotind::Int32 = 0
-    const native::NameTable{Symbol} = NameTable{Symbol}()
-    const intnative::NameTable{Symbol} = NameTable{Symbol}()
+    const native::PooledTable{Symbol} = PooledTable{Symbol}()
+    const intnative::PooledTable{Symbol} = PooledTable{Symbol}()
     intctors::NTuple{2,Int32} = (0,0)
     const stringops::Vector{Int32} = Int32[]
     # Interned universe data shared by every value.

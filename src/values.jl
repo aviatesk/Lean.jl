@@ -124,7 +124,21 @@ function Store(n::Int=1 << 16)
         fill!(Memory{DeepLookup}(undef,DEEP_LOOKUP_SLOTS),EMPTY_LOOKUP),UInt32(1),BigInt[])
     addsentinels!(st)
 end
-nonevalues(n::Int) = fill!(Memory{Value}(undef,n),NONE)
+# Small stores grow faster to avoid repeated copying; large ones double to
+# bound unused capacity.
+@inline grownsize(n::Int) = n < 1 << 20 ? 8n : 2n
+# Clear an all-zero sentinel range in an untraced array.
+function zerofill!(a::Memory{T},offset::Int=0,count::Int=length(a)-offset) where T
+    isbitstype(T) || throw(ArgumentError("raw clearing requires pointer-free elements"))
+    0 <= offset <= length(a) && 0 <= count <= length(a)-offset || throw(BoundsError(a))
+    GC.@preserve a begin
+        start = Ptr{UInt8}(pointer(a)) + offset*sizeof(T)
+        ccall(:memset,Ptr{Cvoid},(Ptr{Cvoid},Cint,Csize_t),start,0,count*sizeof(T))
+    end
+    a
+end
+zeromemory(::Type{T},n::Int) where T = zerofill!(Memory{T}(undef,n))
+nonevalues(n::Int) = zeromemory(Value,n)
 function addsentinels!(st::Store)::Store
     @inbounds st.recs[1] = Rec(KSENTINEL,false,0)
     @inbounds st.recs[2] = Rec(KSENTINEL,false,0)
@@ -139,10 +153,9 @@ function clear!(st::Store)
         fill!(st.lookups,EMPTY_LOOKUP)
         st.lookup_epoch = UInt32(1)
     end
-    fill!(st.localhistory,0)
-    used = 1:st.count
+    zerofill!(st.localhistory)
     for column in (st.whnfs,st.cores,st.unfoldeds,st.tys)
-        fill!(view(column,used),NONE)
+        zerofill!(column,0,Int(st.count))
     end
     st.count,st.nargs,st.nenvs = 0,0,0
     empty!(st.bignats)
@@ -162,7 +175,7 @@ end
 end
 @noinline function growvalues!(e,n::Int)
     st = e.store
-    m = max(n,2length(st.recs))
+    m = max(n,grownsize(length(st.recs)))
     st.recs = regrow(st.recs,m,st.count)
     st.whnfs,st.cores = regrowzero(st.whnfs,m),regrowzero(st.cores,m)
     st.unfoldeds,st.tys = regrowzero(st.unfoldeds,m),regrowzero(st.tys,m)
@@ -174,9 +187,9 @@ function regrow(old::Memory{T},m::Int,used::Integer) where T
     new
 end
 function regrowzero(old::Memory{Value},m::Int)::Memory{Value}
-    new = nonevalues(m)
-    copyto!(new,1,old,1,length(old))
-    new
+    n = length(old)
+    new = regrow(old,m,n)
+    zerofill!(new,n)
 end
 
 # Accessors. Callers pass handles of the kind the field belongs to.
@@ -258,12 +271,12 @@ end
     n = st.nenvs+Int32(1)
     n > length(st.envs) && growenvs!(e,Int(n))
     @inbounds e.store.envs[n] = r
-    st.nenvs = n
+    e.store.nenvs = n
     Env(n)
 end
 @noinline function growenvs!(e,n::Int)
     st = e.store
-    st.envs = regrow(st.envs,max(n,2length(st.envs)),st.nenvs)
+    st.envs = regrow(st.envs,max(n,grownsize(length(st.envs))),st.nenvs)
     nothing
 end
 @inline inenv(i::Union{Int32,Int64,UInt32,UInt64},n::Int32) = i % UInt64 < UInt64(n)
@@ -302,12 +315,12 @@ end
     st = e.store
     base = st.nargs
     base+n > length(st.args) && growargs!(e,base+n)
-    st.nargs = base+n
+    e.store.nargs = base+n
     base
 end
 @noinline function growargs!(e,n::Int)
     st = e.store
-    st.args = regrow(st.args,max(n,2length(st.args)),st.nargs)
+    st.args = regrow(st.args,max(n,grownsize(length(st.args))),st.nargs)
     nothing
 end
 

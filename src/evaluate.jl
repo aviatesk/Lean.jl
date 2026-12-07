@@ -201,48 +201,27 @@ end
     key = closed ? ClosedKey(id,s) : EnvKey(id,s,env)
     key,keyhash(key)
 end
-# `env` and `sub` are already normalized for this expression's support.
-@noinline function evalmiss(e::ExportEnv,id::Int32,env::Env,sub::Int32,key::Key,h::UInt64)::Value
-    n = @inbounds e.nodes[id]
-    isclosed(n) || !isempty(env) || reject("free de Bruijn index")
-    v = evalnode(e,id,n,env,sub)
-    putvalue!(e,Val(:evals),key,h,v)
+@cycleinline function closure(e::ExportEnv,n::Node,env::Env,sub::Int32,pi::Bool)::Value
+    dom = pi ? @evaluate(e,n.a,env,sub) : delayed(e,n.a,env,sub)
+    mkbinder(e,pi,false,n.b,dom,env,sub)
+end
+# Closures that agree on every slot they read are one value: after trimming,
+# the binder is memoized under the trimmed environment as well.
+@cycleinline function evalbinder(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,pi::Bool)::Value
+    inner = trim(e,env,id)
+    direct = inner == env || isempty(inner)
+    key = EnvKey(id,sub,inner)
+    h = direct ? UInt64(0) : keyhash(key)
+    known = direct ? NONE : getvalue(e,Val(:evals),key,h)
+    isnone(known) || return known
+    v = @closure(e,n,inner,sub,pi)
+    direct ? v : putvalue!(e,Val(:evals),key,h,v)
 end
 
-# An open application remembers its last scope and value. A scope that
-# agrees with that one on every slot the application reads has its value.
-function evalopen(e::ExportEnv,id::Int32,env::Env,sub::Int32)::Value
-    key = nodeword(id,sub)
-    h = scopehash(key)
-    last = memoget(table(e,Val(:agrees)),key,h)
-    previous = Env(last >> 32)
-    if !iszero(last)
-        previous == env && return Value(last % UInt32)
-        f = @inbounds e.facts[id]
-        f.support <= 64 && agree(e,previous,env,f.mask) && return Value(last % UInt32)
-    end
-    isempty(env) && reject("free de Bruijn index")
-    tick!(e)
-    v = evalspine(e,id,env,sub)
-    scopeput!(table(e,Val(:agrees)),key,h,UInt64(word(env)) << 32 | word(v))
-    v
-end
-# Whether two environments hold the same values in the slots named by `mask`.
-function agree(e::ExportEnv,a::Env,b::Env,mask::UInt64)::Bool
-    envs = e.store.envs
-    while mask != 0 && a != b
-        (isempty(a) || isempty(b)) && return false
-        ra,rb = (@inbounds envs[ordinal(a)]),(@inbounds envs[ordinal(b)])
-        isodd(mask) && ra.head != rb.head && return false
-        a,b,mask = ra.tail,rb.tail,mask >> 1
-    end
-    true
-end
-function evalnode(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32)::Value
+@cycleinline function evalnode(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32)::Value
     tick!(e)
     n.tag == App && return evalspine(e,id,env,sub)
-    n.tag == Lam && return evalbinder(e,id,n,env,sub,false)
-    n.tag == Pi && return evalbinder(e,id,n,env,sub,true)
+    (n.tag == Lam || n.tag == Pi) && return @evalbinder(e,id,n,env,sub,n.tag == Pi)
     n.tag == Proj && return mkproj(e,n.a,n.b,@evaluate(e,n.c,env,sub))
     if n.tag == LetTerm
         value = readszero(@inbounds e.nodes[n.c]) ? @evaluate(e,n.b,env,sub) : UNUSED
@@ -251,6 +230,14 @@ function evalnode(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32)::Value
     n.tag == Annot && return @evaluate(e,n.a,env,sub)
     evalleaf(e,n,sub)
 end
+# `env` and `sub` are already normalized for this expression's support.
+@noinline function evalmiss(e::ExportEnv,id::Int32,env::Env,sub::Int32,key::Key,h::UInt64)::Value
+    n = @inbounds e.nodes[id]
+    isclosed(n) || !isempty(env) || reject("free de Bruijn index")
+    v = @evalnode(e,id,n,env,sub)
+    putvalue!(e,Val(:evals),key,h,v)
+end
+
 # Constants, sorts and literals; kept out of line with their allocations.
 @noinline function evalleaf(e::ExportEnv,n::Node,sub::Int32)::Value
     n.tag == ConstTerm && return mkconst(e,n.a,instantiate(e,n.b,sub))
@@ -293,21 +280,6 @@ end
         n = @inbounds e.nodes[n.a]
     end
     k
-end
-# Closures that agree on every slot they read are one value: after trimming,
-# the binder is memoized under the trimmed environment as well.
-function evalbinder(e::ExportEnv,id::Int32,n::Node,env::Env,sub::Int32,pi::Bool)::Value
-    inner = trim(e,env,id)
-    (inner == env || isempty(inner)) && return closure(e,n,inner,sub,pi)
-    key = EnvKey(id,sub,inner)
-    h = keyhash(key)
-    known = getvalue(e,Val(:evals),key,h)
-    isnone(known) || return known
-    putvalue!(e,Val(:evals),key,h,closure(e,n,inner,sub,pi))
-end
-function closure(e::ExportEnv,n::Node,env::Env,sub::Int32,pi::Bool)::Value
-    dom = pi ? @evaluate(e,n.a,env,sub) : delayed(e,n.a,env,sub)
-    mkbinder(e,pi,false,n.b,dom,env,sub)
 end
 function delayed(e::ExportEnv,id::Int32,env::Env,sub::Int32)::Value
     n = @inbounds e.nodes[id]
@@ -502,7 +474,7 @@ end
 @noinline function growspines!(e::ExportEnv)
     t = e.tables.spines
     old = t.slots
-    t.slots = fill!(Memory{UInt64}(undef,2length(old)),0)
+    t.slots = zeromemory(UInt64,grownsize(length(old)))
     mask = length(t.slots)-1
     for s in old
         iszero(s) && continue

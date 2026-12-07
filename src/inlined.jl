@@ -4,6 +4,39 @@
 
 @cycleinline force(e::ExportEnv,v::Value)::Value = isdelayed(e,v) ? forcedelayed(e,v) : v
 
+# Reuse the last value if the current scope agrees on every slot the application
+# reads. Remember this scope so a repeated visit can skip the agreement check.
+@cycleinline function evalopen(e::ExportEnv,id::Int32,env::Env,sub::Int32)::Value
+    key = nodeword(id,sub)
+    h = scopehash(key)
+    last = memoget(table(e,Val(:agrees)),key,h)
+    previous = Env(last >> 32)
+    if !iszero(last)
+        previous == env && return Value(last % UInt32)
+        f = @inbounds e.facts[id]
+        if f.support <= 64 && agree(e,previous,env,f.mask)
+            scopeput!(table(e,Val(:agrees)),key,h,UInt64(word(env)) << 32 | (last & 0xffffffff))
+            return Value(last % UInt32)
+        end
+    end
+    isempty(env) && reject("free de Bruijn index")
+    tick!(e)
+    v = evalspine(e,id,env,sub)
+    scopeput!(table(e,Val(:agrees)),key,h,UInt64(word(env)) << 32 | word(v))
+    v
+end
+# Whether two environments hold the same values in the slots named by `mask`.
+function agree(e::ExportEnv,a::Env,b::Env,mask::UInt64)::Bool
+    envs = e.store.envs
+    while mask != 0 && a != b
+        (isempty(a) || isempty(b)) && return false
+        ra,rb = (@inbounds envs[ordinal(a)]),(@inbounds envs[ordinal(b)])
+        isodd(mask) && ra.head != rb.head && return false
+        a,b,mask = ra.tail,rb.tail,mask >> 1
+    end
+    true
+end
+
 # The value of expression `id` in a scope; `n` is its node.
 @cycleinline function evaluate(e::ExportEnv,id::Int32,env::Env,sub::Int32,n::Node)::Value
     n.tag == Bound && return envget(e,env,n.a)
@@ -11,7 +44,7 @@
     if isclosed(n)
         env = EMPTY
     elseif n.tag == App
-        return evalopen(e,id,env,s)
+        return @evalopen(e,id,env,s)
     end
     key = EnvKey(id,s,env)
     h = keyhash(key)
@@ -75,9 +108,10 @@ end
 # Structural comparison does not grow the store, so the argument pool stays valid.
 @cycleinline function samespine(e::ExportEnv,a::Rec,b::Rec)::Bool
     a.c == b.c && same(e,Value(a.a),Value(b.a)) || return false
-    args = e.store.args
     for i in 1:a.c
-        @inbounds same(e,args[a.b+i],args[b.b+i]) || return false
+        args = e.store.args
+        x,y = @inbounds args[a.b+i],args[b.b+i]
+        x == y || same(e,x,y) || return false
     end
     true
 end

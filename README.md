@@ -58,14 +58,14 @@ processes pinned to the same ARM64 core. Lean.jl used Julia 1.14.0-beta2 with it
 package image built before measurement. nano-lean 0.4.6 was built with its
 profile-guided `scripts/pgo.sh` and ran with its cache disabled. Both checks
 succeeded.
-Lean.jl revision measured: `6cfa23f3a0`. The exact nano-lean commit was not recorded.
+Lean.jl revision measured: `8904f7bd6b`. The exact nano-lean commit was not recorded.
 
 | Checker | Retired user-space instructions |
 | --- | ---: |
-| Lean.jl | 321,520,049,174 |
-| nano-lean | 338,259,695,117 |
+| Lean.jl | 320,606,584,565 |
+| nano-lean | 338,374,160,224 |
 
-Lean.jl retired 4.9% fewer instructions than nano-lean in this run.
+Lean.jl retired 5.3% fewer instructions than nano-lean in this run.
 
 ## JuliaLean verification
 
@@ -77,13 +77,11 @@ Both runs checked the complete 4.95 GB JuliaLean `julia-base` export
 | `f31df18158` | 1 | 47 min 59 s |
 | `b1abffa092` | 3 | 29 min 3 s |
 
-The newer Mathlib revision above passed seven reduced JuliaLean exports but
-has not been checked against the full JuliaLean export.
+The three-worker result used an experimental parallel path that has since been
+removed; it is retained here as historical benchmark data.
 
-```sh
-julia -O3 --min-optlevel=3 --inline=yes --startup-file=no --threads=3 \
-    --project=. bin/check.jl --jobs 3 julia-in-lean-julia-base.ndjson
-```
+The current serial-only revision has not been checked against the full
+JuliaLean export. Its predecessor `6cfa23f3a0` passed seven reduced exports.
 
 ## Development
 
@@ -155,18 +153,6 @@ mv signatures.toml src/primitive_signatures.toml
 ```sh
 julia --project=. bench/profile.jl declarations Std.ndjson
 ```
-
-### Parallel verification
-
-Each worker checks declaration types and transparent definitions, and the
-workers divide the theorem and opaque bodies among themselves. In a Julia
-session started with `--threads=4`, use `Lean.check("Mathlib.ndjson"; jobs=4)`.
-
-```sh
-julia --threads=4 --project=. bin/check.jl --jobs 4 Mathlib.ndjson
-```
-
-Use the regular single-threaded command for performance measurements.
 
 ### Instruction comparison
 

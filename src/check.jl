@@ -1,8 +1,8 @@
-function checkgroup!(env, kind, data, checkbody = true)
+function checkgroup!(env, kind, data)
     if unsafedecl(kind, data)
         return deferunsafe!(env, data)
     end
-    checkdecl!(env, kind, data, checkbody)
+    checkdecl!(env, kind, data)
     return matchprimitive!(env, kind, data)
 end
 
@@ -17,22 +17,18 @@ end
 
 """
     check(io::IO) -> Int
-    check(path::AbstractString; jobs::Integer=1) -> Int
+    check(path::AbstractString) -> Int
 
 Verify a Lean export in NDJSON format and return the number of declaration
 groups checked. Each call starts with a fresh kernel environment. An input stream
 is read from its current position and left open.
 
-File inputs can use parallel verification with `jobs` up to
-`Threads.nthreads()`. Invalid or unsupported exports throw a [`Verdict`](@ref).
+Invalid or unsupported exports throw a [`Verdict`](@ref).
 """
 check(io::IO) = onlargestack(() -> checkstream(io))
 
-function check(path::AbstractString; jobs::Integer = 1)
-    if !(1 <= jobs <= Threads.nthreads())
-        throw(ArgumentError("jobs must be between 1 and $(Threads.nthreads())"))
-    end
-    return jobs == 1 ? open(check, path) : checkparallel(path, jobs)
+function check(path::AbstractString)
+    return open(check, path)
 end
 
 function checkargs(args)
@@ -40,14 +36,8 @@ function checkargs(args)
         check(stdin)
     elseif length(args) == 1
         check(only(args))
-    elseif length(args) == 3 && first(args) == "--jobs"
-        jobs = tryparse(Int, args[2])
-        if isnothing(jobs)
-            throw(ArgumentError("--jobs requires an integer"))
-        end
-        check(args[3]; jobs)
     else
-        throw(ArgumentError("usage: check.jl [export.ndjson] | check.jl --jobs N export.ndjson"))
+        throw(ArgumentError("usage: check.jl [export.ndjson]"))
     end
 end
 

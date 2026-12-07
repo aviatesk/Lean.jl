@@ -46,7 +46,7 @@ function startdeclaration!(e::ExportEnv)
     truncate!(e.exprstack, 0)
     return nothing
 end
-function checkdecl!(e::ExportEnv, kind, data, checkbody = true)
+function checkdecl!(e::ExportEnv, kind, data)
     startdeclaration!(e)
     if kind in ("inductive", "quot")
         return withscratch(installgroup!, e, kind, data)
@@ -54,12 +54,12 @@ function checkdecl!(e::ExportEnv, kind, data, checkbody = true)
     if !(kind in ("def", "thm", "axiom", "opaque"))
         decline("unsupported declaration: $kind")
     end
-    return checkconstant!(e, kind, data, checkbody)
+    return checkconstant!(e, kind, data)
 end
 # Compact records structurally guarantee a safe constant of their kind.
-function checkdecl!(e::ExportEnv, kind::AbstractString, data::ConstantFields, checkbody = true)
+function checkdecl!(e::ExportEnv, kind::AbstractString, data::ConstantFields)
     startdeclaration!(e)
-    return checkconstantfields!(e, kind, data, checkbody)
+    return checkconstantfields!(e, kind, data)
 end
 function installgroup!(e::ExportEnv, kind, data)
     return kind == "inductive" ? inductive!(e, data) : quotient!(e, data)
@@ -128,8 +128,8 @@ function deferunsafe!(e::ExportEnv, data)
     e.deferred = "unsafe or partial declaration"
     return nothing
 end
-function checkconstant!(e::ExportEnv, kind, data, checkbody)
-    return checkconstantfields!(e, kind, data, checkbody)
+function checkconstant!(e::ExportEnv, kind, data)
+    return checkconstantfields!(e, kind, data)
 end
 function freshname(e::ExportEnv, data)
     id = name(e, declname(data))
@@ -152,7 +152,7 @@ function entercheckedparams!(e::ExportEnv, data)
     end
     return enterparams!(e, params)
 end
-function checkconstantfields!(e::ExportEnv, kind, data, checkbody)
+function checkconstantfields!(e::ExportEnv, kind, data)
     id = freshname(e, data)
     entercheckedparams!(e, data)
     ty = term(e, decltype(data))
@@ -161,7 +161,7 @@ function checkconstantfields!(e::ExportEnv, kind, data, checkbody)
         reject("theorem type is not a proposition")
     end
     body = kind == "axiom" ? Int32(0) : term(e, declvalue(data))
-    if (checkbody || kind == "def") && body != 0
+    if body != 0
         checkvalue(e, body, ty)
     end
     e.declarations[id] = Declaration(e.paramsid, ty, kind == "def" ? body : Int32(0), hintheight(data))

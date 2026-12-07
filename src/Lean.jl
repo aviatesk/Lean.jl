@@ -52,7 +52,6 @@ include("quotient.jl")
 include("numerals.jl")
 include("primitive_signatures.jl")
 include("check.jl")
-include("parallel.jl")
 include("workload.jl")
 
 end # module Lean

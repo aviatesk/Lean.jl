@@ -578,17 +578,20 @@ function irrelevantargs(e::ExportEnv, t::Value)::UInt64
     if !(iszero(known))
         return known >> 1
     end
-    mask = computeirrelevant(e, name, count)
+    return rememberirrelevant!(e, name, count, key, h)
+end
+function rememberirrelevant!(e::ExportEnv, name::Int32, count::Int, key::UInt64, h::UInt64)::UInt64
+    d = get(e.declarations, name, nothing)
+    if isnothing(d)
+        return UInt64(0)
+    end
+    mask = computeirrelevant(e, name, d, count)
     if memoput!(e.irrelevant, key, h, mask << 1 | UInt64(1))
         grow!(e.irrelevant)
     end
     return mask
 end
-function computeirrelevant(e::ExportEnv, name::Int32, count::Int)::UInt64
-    d = get(e.declarations, name, nothing)
-    if isnothing(d)
-        return UInt64(0)
-    end
+function computeirrelevant(e::ExportEnv, name::Int32, d::Declaration, count::Int)::UInt64
     proofs, reads = proofargs(e, d, count)
     unread = unreadargs(e, name, d, count)
     return (unread & ~comparedargs(proofs, unread, reads)) | proofs

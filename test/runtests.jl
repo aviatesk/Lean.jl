@@ -968,7 +968,7 @@ end
     @test verdict(renamed) == 0
 end
 
-@testset "parallel workers verify theorem bodies" begin
+@testset "theorem bodies are verified" begin
     x = Export()
     P, p, a, b = (name!(x, s) for s in ("P", "p", "a", "b"))
     axiom!(x, P, esort!(x, 0))
@@ -981,24 +981,6 @@ end
     @test good != bad
     @test verdict(good) == 0
     @test verdict(bad) == 1
-    # Pkg.test is normally single-threaded; exercise the public parallel API
-    # in a fresh process with two threads rather than silently skipping it.
-    mktemp() do path, io
-        write(io, good)
-        flush(io)
-        script = "using Lean; @assert Lean.check(ARGS[1]; jobs=2) == 4"
-        cmd = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $script $path`
-        @test success(cmd)
-        seekstart(io)
-        truncate(io, 0)
-        write(io, bad)
-        flush(io)
-        script =
-            "using Lean; try Lean.check(ARGS[1]; jobs=2); exit(3); " *
-            "catch e; exit(e isa Lean.Verdict ? e.code-1 : 4); end"
-        cmd = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $script $path`
-        @test success(cmd)
-    end
 end
 
 # List indexing must use the checked implementation, including the fallback.
@@ -1835,7 +1817,7 @@ function expensiveverdict(x::Export, theorems = ITE_THEOREMS)
             end
             K.startdeclaration!(env)
             K.enterexpensive!(env)
-            return K.checkconstant!(env, kind, decl, true)
+            return K.checkconstant!(env, kind, decl)
         end
         return 0
     catch err

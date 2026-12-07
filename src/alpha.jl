@@ -166,13 +166,20 @@ function alphashapes(e::ExportEnv, a::Int32, b::Int32)
     return x, y
 end
 
-const ALPHA_ADAPTIVE_STEPS = 2_000_000
 const ALPHA_FAILED_LIMIT = 1 << 15
 
-# A probe has its own fuel; its outer credit decides whether to use the cache.
-@inline function alphaactive(e::ExportEnv)::Bool
-    threshold = DECLARATION_FUEL - ALPHA_ADAPTIVE_STEPS
-    return e.fuel <= threshold && e.probefuel <= threshold
+# A declaration enables these caches after its first fuel stage.
+@inline alphaactive(e::ExportEnv)::Bool = e.alpha
+
+function enterexpensive!(e::ExportEnv)::Nothing
+    e.alpha = true
+    e.itehead = e.ite[1]
+    e.fuel = DECLARATION_FUEL - ALPHA_ADAPTIVE_STEPS
+    return nothing
+end
+
+function projectionalpha(alpha::Bool, credit::Int)::Bool
+    return alpha || credit <= ALPHA_PROBE_FUEL
 end
 
 # Proactive discovery: only outside probes, after the adaptive threshold, and

@@ -208,8 +208,12 @@ function certifyop!(e::ExportEnv, id)
 end
 # Record `label` as native for `id` when its equations check within a bounded fuel.
 function certifynative!(e::ExportEnv, id, label::AbstractString)
-    fuel, nomemo = e.fuel, e.nomemo
-    e.fuel, e.nomemo = 400_000, true
+    if e.fuel <= 1
+        return
+    end
+    fuel, nomemo, alpha = e.fuel, e.nomemo, e.alpha
+    budget = min(fuel - 1, 400_000)
+    e.fuel, e.nomemo, e.alpha = budget, true, true
     try
         if certified(e, id, Symbol(label))
             e.native[id] = Symbol(label)
@@ -219,7 +223,8 @@ function certifynative!(e::ExportEnv, id, label::AbstractString)
             rethrow()
         end
     finally
-        e.fuel, e.nomemo = fuel, nomemo
+        e.fuel = fuel - (budget - e.fuel)
+        e.nomemo, e.alpha = nomemo, alpha
     end
 end
 struct Arithmetic

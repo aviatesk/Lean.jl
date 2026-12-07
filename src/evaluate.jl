@@ -441,20 +441,24 @@ function iteinstance(e::ExportEnv, value::Value)::Value
     elseif !isdelayed(e, value)
         return value
     end
+    return iteinstanceprobe(e, value)
+end
+function iteinstanceprobe(e::ExportEnv, value::Value)::Value
     key = PairKey(NONE, value)
     h = keyhash(key)
     if getflag(e, Val(:failures), key, h) >= 0
         return NONE
     end
+    fuel = e.fuel
     result = boundedwhnf(e, value, ITE_PROBE; optional = true)
-    if isnone(result)
+    if isnone(result) && fuel > ITE_PROBE
         putflag!(e, Val(:failures), key, h, true)
     end
     return result
 end
 # The selected branch of a validated `ite` spine in an expensive declaration, or NONE.
 @noinline function evaliteshortcut(e::ExportEnv, n::Node, env::Env, sub::Int32)::Value
-    if !e.nomemo && alphaactive(e) && e.tables !== e.scratch
+    if !e.nomemo && e.tables !== e.scratch
         return evalite(e, n, env, sub)
     end
     return NONE
@@ -464,7 +468,7 @@ end
     base = e.stack.top
     n = @inbounds e.nodes[id]
     len = shortspinelength(n)
-    if len == 5 && e.ite[1] != 0
+    if len == 5 && e.itehead != 0
         r = evaliteshortcut(e, n, env, sub)
         if !(isnone(r))
             return r

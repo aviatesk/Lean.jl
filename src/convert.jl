@@ -17,12 +17,24 @@ orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) :
     end
     tick!(e)
     e.samefuel = SAME_FUEL
+    skips = e.probeskips
     r = same(e, t, s) || defeqcore(e, t, s)
+    if !r && !e.proberetry && e.probeskips != skips
+        r = retrywithoutbackoff(e, t, s)
+    end
     keep = r || !islambda(e, t) && !islambda(e, s)
     if keep && !e.nomemo
         putflag!(e, Val(:verdicts), key, h, r)
     end
     return r
+end
+function retrywithoutbackoff(e::ExportEnv, t::Value, s::Value)::Bool
+    e.proberetry = true
+    try
+        return defeqcore(e, t, s)
+    finally
+        e.proberetry = false
+    end
 end
 function samelevels(e::ExportEnv, a::Int32, b::Int32)
     return a == b || unequallists(e, a, b)
@@ -310,38 +322,59 @@ function typeformerdecl(e::ExportEnv, v::Value, k)::Bool
     if !(isconst(e, head))
         return false
     end
-    d = get(e.declarations, constname(e, head), nothing)
+    return nonproofhead(e, constname(e, head), k == KAPP ? nargs(e, v) : 0)
+end
+# Only a positive syntactic result is cached; declarations can be installed incrementally.
+function nonproofhead(e::ExportEnv, name::Int32, count::Int)::Bool
+    d = get(e.declarations, name, nothing)
     if isnothing(d)
         return false
     end
-    id = d.ty
-    for _ in 1:(k == KAPP ? nargs(e, v) : 0)
-        n = e.nodes[id]
-        if !(n.tag == Pi)
-            return false
-        end
-        id = n.b
+    key = nodeword(name, Int32(count))
+    h = scopehash(key)
+    if !iszero(memoget(e.typeformers, key, h))
+        return true
     end
-    # A term whose type is any sort, including Prop itself, is not a proof.
-    return e.nodes[id].tag == SortTerm || positivetype(e, id)
+    if !declaresnonproof(e, d, count)
+        return false
+    end
+    if memoput!(e.typeformers, key, h, UInt64(1))
+        grow!(e.typeformers)
+    end
+    return true
 end
-# Whether the type expression `id` applies a constant whose result is a sort above Prop, so its terms are data.
-function positivetype(e::ExportEnv, id::Int32)::Bool
+function declaresnonproof(e::ExportEnv, d::Declaration, count::Int)::Bool
+    id, binders = d.ty, 0
+    while e.nodes[id].tag == Pi
+        id, binders = e.nodes[id].b, binders + 1
+    end
+    return binders >= count && (e.nodes[id].tag == SortTerm || positivetype(e, d.ty, binders, id))
+end
+# A constant or telescope variable whose type ends in a positive sort denotes data.
+function positivetype(e::ExportEnv, ty::Int32, binders::Int, id::Int32)::Bool
     k = 0
     n = e.nodes[id]
     while n.tag == App
         k += 1
         n = e.nodes[n.a]
     end
-    return n.tag == ConstTerm && positivesort(e, n.a, k)
+    if n.tag == ConstTerm
+        return positivesort(e, n.a, k)
+    end
+    return n.tag == Bound && n.a < binders && positivetail(e, binderdomain(e, ty, binders - 1 - n.a), k)
+end
+function binderdomain(e::ExportEnv, ty::Int32, skip::Int)::Int32
+    for _ in 1:skip
+        ty = e.nodes[ty].b
+    end
+    return e.nodes[ty].a
 end
 # Whether `k` arguments to the constant `name` leave a sort above Prop.
 function positivesort(e::ExportEnv, name::Int32, k::Int)::Bool
     d = get(e.declarations, name, nothing)
-    if isnothing(d)
-        return false
-    end
-    ty = d.ty
+    return !isnothing(d) && positivetail(e, d.ty, k)
+end
+function positivetail(e::ExportEnv, ty::Int32, k::Int)::Bool
     for _ in 1:k
         m = e.nodes[ty]
         if !(m.tag == Pi)
@@ -377,10 +410,11 @@ end
 function projectionprobe(e::ExportEnv, t::Value, s::Value)::Bool
     # Reserve the enclosing probe's remaining steps for its original
     # congruence comparison if projection reduction cannot settle the pair.
-    outer, credit, depth = e.fuel, e.probefuel, e.depth
+    outer, credit, depth, alpha, itehead = e.fuel, e.probefuel, e.depth, e.alpha, e.itehead
     stack, exprs = length(e.stack), length(e.exprstack)
     budget = min(outer - 1, 512)
-    e.fuel, e.probefuel = budget, min(credit - 1, 8)
+    e.fuel, e.probefuel, e.alpha = budget, min(credit - 1, 8), projectionalpha(alpha, credit)
+    e.itehead = e.alpha ? e.ite[1] : Int32(0)
     try
         return projectioncompare(e, t, s)
     catch err
@@ -392,7 +426,7 @@ function projectionprobe(e::ExportEnv, t::Value, s::Value)::Bool
         return false
     finally
         e.fuel = outer - (budget - e.fuel)
-        e.probefuel, e.depth = credit, depth
+        e.probefuel, e.depth, e.alpha, e.itehead = credit, depth, alpha, itehead
     end
 end
 function projectioncompare(e::ExportEnv, t::Value, s::Value)::Bool
@@ -456,31 +490,63 @@ function probeargs(e::ExportEnv, t::Value, s::Value)::Bool
     if e.probefuel >= 0
         return @argseq(e, t, s)
     end
+    if !e.proberetry && probeskipped(e, constname(e, apphead(e, t)))
+        e.probeskips += 1
+        return false
+    end
     r = probe(e, t, s)
-    if !(r || e.nomemo)
+    if r == 0 && !e.nomemo
         putflag!(e, Val(:failures), key, h, true)
     end
-    return r
+    return r == 1
 end
 # Only an exhausted argument probe gets a second chance with projection-first.
-function probe(e::ExportEnv, t::Value, s::Value)::Bool
+function probe(e::ExportEnv, t::Value, s::Value)::Int
     r = probeattempt(e, t, s)
     if r >= 0 || e.fuel <= 1
-        return r == 1
+        return r
     end
+    name = constname(e, apphead(e, t))
+    penalizeprobes!(e, name, UInt32(128))
     e.projectionretry = true
     try
-        return probeattempt(e, t, s) == 1
+        r = probeattempt(e, t, s)
+        if r < 0
+            penalizeprobes!(e, name, UInt32(2048))
+        end
+        return r
     finally
         e.projectionretry = false
     end
 end
+function penalizeprobes!(e::ExportEnv, name::Int32, count::UInt32)
+    penalties = e.probepenalty
+    if name > length(penalties)
+        append!(penalties, zeros(UInt32, max(Int(name) - length(penalties), length(penalties), 1 << 10)))
+    end
+    penalties[name] = max(penalties[name], count)
+    return nothing
+end
+function probeskipped(e::ExportEnv, name::Int32)::Bool
+    penalties = e.probepenalty
+    if name > length(penalties) || iszero(@inbounds penalties[name])
+        return false
+    end
+    penalties[name] -= UInt32(1)
+    return true
+end
 
 # Return -1 on exhaustion; both attempts spend fuel from the enclosing check.
 function probeattempt(e::ExportEnv, t::Value, s::Value)::Int
+    if e.fuel <= 1
+        return -1
+    end
+    return probeattemptbounded(e, t, s)
+end
+function probeattemptbounded(e::ExportEnv, t::Value, s::Value)::Int
     outer, depth, credit = e.fuel, e.depth, e.probefuel
     stack, exprs = length(e.stack), length(e.exprstack)
-    budget = min(outer, PROBE_BUDGET)
+    budget = min(outer - 1, PROBE_BUDGET)
     e.fuel, e.probefuel = budget, outer
     try
         return answer(@argseq(e, t, s))

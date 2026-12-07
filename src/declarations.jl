@@ -5,6 +5,8 @@
 
 # Steps one declaration may take before the checker declines it.
 const DECLARATION_FUEL = 400_000_000
+const ALPHA_ADAPTIVE_STEPS = 2_000_000
+const ALPHA_PROBE_FUEL = ALPHA_ADAPTIVE_STEPS - 100_000
 # Cached semantic objects retained before the caches are emptied.
 const VALUE_RETENTION = 16_000_000
 
@@ -35,7 +37,9 @@ function startdeclaration!(e::ExportEnv)
     if retained(e) > VALUE_RETENTION
         resetvalues!(e)
     end
-    e.fuel = DECLARATION_FUEL
+    e.fuel = ALPHA_ADAPTIVE_STEPS
+    e.alpha = false
+    e.itehead = 0
     e.probefuel = -1
     e.depth = 0
     truncate!(e.stack, 0)

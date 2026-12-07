@@ -224,7 +224,7 @@ end
 # Capacity, in slots, of every sized table in a `ValueTables`.
 const DURABLE_SIZES = (
     evals = 1 << 17,
-    agrees = 1 << 16,
+    agrees = 1 << 20,
     closures = 1 << 18,
     envs = 1 << 16,
     trims = 1 << 16,
@@ -475,6 +475,9 @@ Base.@kwdef mutable struct ExportEnv
     const constructors::NameTable{NTuple{3, Int32}} = NameTable{NTuple{3, Int32}}()
     # Irrelevant-argument masks by head constant and argument count, see `irrelevantargs`.
     const irrelevant::Memo{ScopeSlot} = Memo{ScopeSlot}(1 << 10)
+    # Declaration-derived non-proof tests and temporary argument-probe backoff.
+    const typeformers::Memo{ScopeSlot} = Memo{ScopeSlot}(1 << 10)
+    const probepenalty::Vector{UInt32} = UInt32[]
     nat::NTuple{3, Int32} = (0, 0, 0)
     bools::NTuple{3, Int32} = (0, 0, 0)
     # Once `ite` matches upstream: `(ite, Decidable.isFalse, Decidable.isTrue)` constructors,
@@ -505,6 +508,10 @@ Base.@kwdef mutable struct ExportEnv
     const exprstack::Stack{Int32} = Stack{Int32}()
     depth::Int = 0
     fuel::Int = 0
+    alpha::Bool = false
+    itehead::Int32 = 0
+    probeskips::Int = 0
+    proberetry::Bool = false
     probefuel::Int = -1
     # A second congruence probe may compare projection wrappers before their arguments.
     projectionretry::Bool = false

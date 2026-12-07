@@ -16,6 +16,9 @@ function outoffuel(e::ExportEnv)
     if e.probefuel >= 0
         throw(ProbeExhausted())
     end
+    if !e.alpha
+        return enterexpensive!(e)
+    end
     return decline("conversion step limit")
 end
 
@@ -184,9 +187,15 @@ end
 # A nested call keeps the credit of the enclosing probe. An `optional` reduction, one whose result
 # the caller does not need, also answers NONE when it hits a resource limit (a declined `Verdict`).
 function boundedwhnf(e::ExportEnv, m::Value, limit::Int = PROBE_BUDGET; optional::Bool = false)::Value
+    if e.fuel <= 1
+        return NONE
+    end
+    return boundedwhnfwork(e, m, limit, optional)
+end
+function boundedwhnfwork(e::ExportEnv, m::Value, limit::Int, optional::Bool)::Value
     outer, depth, probe = e.fuel, e.depth, e.probefuel
     stack, exprs = length(e.stack), length(e.exprstack)
-    budget = min(outer, limit)
+    budget = min(outer - 1, limit)
     e.fuel, e.probefuel = budget, probe >= 0 ? probe : outer
     try
         whnf(e, m)

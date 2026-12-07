@@ -37,16 +37,19 @@ end
 # Compute an open application or reuse an exact canonical judgment.
 function evalopenmiss(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
     if alphaactive(e)
-        known, alphakey, slot = alphalookup(e, id, env, sub, ALPHA_EVAL)
-        if !(isnone(known))
-            return known
-        end
-        tick!(e)
-        v = evalspine(e, id, env, sub)
-        return alpharemember!(e, alphakey, slot, id, env, v)
+        return evalopenalpha(e, id, env, sub)
     end
     tick!(e)
     return evalspine(e, id, env, sub)
+end
+@noinline function evalopenalpha(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
+    known, alphakey, slot = alphalookup(e, id, env, sub, ALPHA_EVAL)
+    if !(isnone(known))
+        return known
+    end
+    tick!(e)
+    v = evalspine(e, id, env, sub)
+    return alpharemember!(e, alphakey, slot, id, env, v)
 end
 # Whether two environments hold the same values in the slots named by `mask`.
 function agree(e::ExportEnv, a::Env, b::Env, mask::UInt64)::Bool

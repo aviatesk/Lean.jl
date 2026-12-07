@@ -1263,6 +1263,42 @@ function applyall(e, head, args...)
     return head
 end
 
+@testset "probe backoff and staged fuel" begin
+    e = skipenv()
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
+    arrow = addnode!(e, K.Pi, type, type)
+    body = addnode!(e, K.Lam, type, addnode!(e, K.Bound, 0))
+    f, alias = Int32(2), Int32(3)
+    e.declarations[f] = K.Declaration(e.paramsid, arrow, body, 1)
+    e.declarations[alias] = K.Declaration(e.paramsid, type, prop, 1)
+    head = K.mkconst(e, f, K.NOLEVELS)
+    left = K.applyval(e, head, K.mkconst(e, alias, K.NOLEVELS))
+    right = K.applyval(e, head, K.mksort(e, K.ZERO))
+    K.penalizeprobes!(e, f, UInt32(1))
+    @test !K.probeargs(e, left, right)
+    @test K.probeargs(e, left, right)
+
+    e = skipenv()
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    arrow = addnode!(e, K.Pi, prop, prop)
+    body = addnode!(e, K.Lam, prop, addnode!(e, K.Bound, 0))
+    e.declarations[f] = K.Declaration(e.paramsid, arrow, body, 1)
+    head = K.mkconst(e, f, K.NOLEVELS)
+    dom = K.mksort(e, K.ZERO)
+    left = K.applyval(e, head, K.mkvar(e, 0, dom))
+    right = K.applyval(e, head, K.mkvar(e, 1, dom))
+    e.fuel = 2
+    @test K.probeattempt(e, left, right) == -1
+    @test e.fuel == 1
+    @test !e.alpha
+    @test e.probefuel == -1
+    K.tick!(e)
+    @test e.alpha
+    @test e.fuel == K.DECLARATION_FUEL - K.ALPHA_ADAPTIVE_STEPS
+end
+
 @testset "binder conversion with renamed captures" begin
     e = skipenv()
     e.fuel = 100000
@@ -1332,6 +1368,7 @@ end
 @testset "closure sharing across weakening" begin
     e = skipenv()
     e.fuel = 100000
+    e.alpha = true
     prop = addnode!(e, K.SortTerm, K.ZERO)
     type = addnode!(e, K.SortTerm, K.universe!(e.universes, K.LSucc, K.ZERO))
     bound(i) = addnode!(e, K.Bound, i)
@@ -1384,6 +1421,7 @@ end
 @testset "open application sharing across weakening" begin
     e = skipenv()
     e.fuel = 100000
+    e.alpha = true
     prop = addnode!(e, K.SortTerm, K.ZERO)
     one = K.universe!(e.universes, K.LSucc, K.ZERO)
     type = addnode!(e, K.SortTerm, one)
@@ -1432,7 +1470,7 @@ end
 @testset "shallow application sharing in expensive declarations" begin
     e = skipenv()
     # No alphashapes call: shapes must be found by lookup after 2M steps.
-    e.fuel = K.DECLARATION_FUEL - 2_000_000
+    K.enterexpensive!(e)
     prop = addnode!(e, K.SortTerm, K.ZERO)
     one = K.universe!(e.universes, K.LSucc, K.ZERO)
     type = addnode!(e, K.SortTerm, one)
@@ -1796,7 +1834,7 @@ function expensiveverdict(x::Export, theorems = ITE_THEOREMS)
                 return K.checkgroup!(env, kind, decl)
             end
             K.startdeclaration!(env)
-            env.fuel = K.DECLARATION_FUEL - 3_000_000
+            K.enterexpensive!(env)
             return K.checkconstant!(env, kind, decl, true)
         end
         return 0

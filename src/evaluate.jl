@@ -631,7 +631,7 @@ end
 # operations compose identically, including when a prefix ends on an odd slot.
 @static if Sys.ARCH === :aarch64
     crcarg(h::UInt32, x::UInt32)::UInt32 = ccall("llvm.aarch64.crc32cw", llvmcall, UInt32, (UInt32, UInt32), h, x)
-    function spinehash(h::UInt32, src::Memory{Value}, i::Int, hi::Int)::UInt32
+    @inline function spinehash(h::UInt32, src::Memory{Value}, i::Int, hi::Int)::UInt32
         while i < hi
             pair = word(@inbounds src[i]) | (word(@inbounds src[i + 1]) << 32)
             h = crcstep(h, pair)
@@ -659,25 +659,37 @@ function spineprefix(f::Value, r::Rec)
     return f, Int32(0), 0, ordinal(f) % UInt32
 end
 # Extend a neutral value by the arguments at `i:hi`, interning the spine.
-function extendspine(e::ExportEnv, f::Value, r::Union{Nothing, Rec}, pool::Union{Nothing, Bool}, i::Int, hi::Int)::Value
+@inline function extendspine(
+    e::ExportEnv,
+    f::Value,
+    r::Union{Nothing, Rec},
+    pool::Union{Nothing, Bool},
+    i::Int,
+    hi::Int,
+)::Value
     head, offset, k, seed = spineprefix(f, r)
     src = argsource(e, pool)
     h = spinehash(seed, src, i, hi)
+    v, slot = findspine(e, h, head, offset, k, src, i:hi)
+    return isnone(v) ? newspine!(e, slot, h, head, r, k, pool, i, hi) : v
+end
+
+# Return the matching value or the vacant slot for this hash and argument span.
+@inline function findspine(e::ExportEnv, h::UInt32, head, offset, k, src, span::UnitRange{Int})
     slots = e.tables.spines.slots
     mask = length(slots) - 1
     slot = (h & mask) % Int + 1
     while true
         s = @inbounds slots[slot]
         if iszero(s)
-            break
+            return NONE, slot
         end
         v = Value(s >> 32)
-        if s % UInt32 == h && samespine(e, v, head, offset, k, src, i, hi)
-            return v
+        if s % UInt32 == h && samespine(e, v, head, offset, k, src, first(span), last(span))
+            return v, slot
         end
         slot = (slot & mask) + 1
     end
-    return newspine!(e, slot, h, head, r, k, pool, i, hi)
 end
 # Compare the candidate's head and the two contiguous argument ranges.
 @inline function samespine(

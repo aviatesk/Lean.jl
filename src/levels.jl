@@ -14,16 +14,16 @@ end
 Universes() = Universes([LevelNode(LZero, 0, 0)], Bool[false], Int32[0], Dict(), Dict())
 const ZERO = Int32(1)
 
-function addlevel!(u,node,hasparams)
-    push!(u.nodes,node)
-    push!(u.hasparams,hasparams)
-    push!(u.successors,0)
+function addlevel!(u, node, hasparams)
+    push!(u.nodes, node)
+    push!(u.hasparams, hasparams)
+    push!(u.successors, 0)
     Int32(length(u.nodes))
 end
 
-function universe!(u, tag, a, b=0)::Int32
+function universe!(u, tag, a, b = 0)::Int32
     if tag == LSucc
-        return successor!(u,a)
+        return successor!(u, a)
     elseif tag == LMax
         (a == ZERO || a == b) && return b
         b == ZERO && return a
@@ -35,21 +35,21 @@ function universe!(u, tag, a, b=0)::Int32
     end
     node = LevelNode(tag, a, b)
     get!(u.ids, node) do
-        addlevel!(u,node,node.tag == LParam || u.hasparams[node.a] || u.hasparams[node.b])
+        addlevel!(u, node, node.tag == LParam || u.hasparams[node.a] || u.hasparams[node.b])
     end
 end
 
-function successor!(u,a)
+function successor!(u, a)
     known = u.successors[a]
     known != 0 && return known
-    result = addlevel!(u,LevelNode(LSucc,a,0),u.hasparams[a])
+    result = addlevel!(u, LevelNode(LSucc, a, 0), u.hasparams[a])
     u.successors[a] = result
     result
 end
 
 # An imax tests whether its right operand vanishes. Split only on parameters
 # needed by those tests. In each branch the result is a max of affine atoms.
-function uform(u, id, assumptions, offset=0)::Union{Dict{Int32,Int},Int32}
+function uform(u, id, assumptions, offset = 0)::Union{Dict{Int32,Int},Int32}
     n = u.nodes[id]
     if n.tag == LZero
         return Dict(Int32(0) => offset)
@@ -61,10 +61,10 @@ function uform(u, id, assumptions, offset=0)::Union{Dict{Int32,Int},Int32}
     end
     right = uform(u, n.b, assumptions)
     right isa Int32 && return right
-    mergeforms(u,n,assumptions,offset,right)
+    mergeforms(u, n, assumptions, offset, right)
 end
 
-function mergeforms(u,n,assumptions,offset,right)
+function mergeforms(u, n, assumptions, offset, right)
     if n.tag == LIMax && all(iszero, values(right))
         for p in keys(right)
             p != 0 && return p
@@ -76,20 +76,20 @@ function mergeforms(u,n,assumptions,offset,right)
     for (p, k) in right
         left[p] = max(get(left, p, -1), k + offset)
     end
-    if haskey(left, 0) && any(p != 0 && k >= left[0] for (p,k) in left)
+    if haskey(left, 0) && any(p != 0 && k >= left[0] for (p, k) in left)
         delete!(left, 0)
     end
     left
 end
 
-ueq(u,a,b)::Bool = a == b || unequalforms(u,a,b)
+ueq(u, a, b)::Bool = a == b || unequalforms(u, a, b)
 # Equality of distinct level terms, decided once per pair.
-@noinline function unequalforms(u,a,b)::Bool
+@noinline function unequalforms(u, a, b)::Bool
     # After constructor simplification every nonzero level is positive
     # when all parameters are one, so none is identically zero.
     (a == ZERO || b == ZERO) && return false
-    get!(u.equalities,minmax(a,b)) do
-        ueq(u,a,b,Dict{Int32,Int}())
+    get!(u.equalities, minmax(a, b)) do
+        ueq(u, a, b, Dict{Int32,Int}())
     end
 end
 

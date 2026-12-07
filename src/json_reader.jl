@@ -6,14 +6,14 @@ end
 
 @inline function eat!(c, token)
     c.i + sizeof(token) - 1 <= sizeof(c.text) || return false
-    @inbounds for j in 1:sizeof(token)
+    @inbounds for j = 1:sizeof(token)
         codeunit(c.text, c.i + j - 1) == codeunit(token, j) || return false
     end
     c.i += sizeof(token)
     return true
 end
 
-@inline jsonpeek(c) = c.i <= ncodeunits(c.text) ? (@inbounds codeunit(c.text,c.i)) : UInt8(0)
+@inline jsonpeek(c) = c.i <= ncodeunits(c.text) ? (@inbounds codeunit(c.text, c.i)) : UInt8(0)
 @inline function eat!(c, token::Char)
     jsonpeek(c) == UInt8(token) || return false
     c.i += 1
@@ -28,12 +28,12 @@ end
 
 jsonerror(c, message) = throw(ArgumentError("JSON byte $(c.i): $message"))
 
-@inline jsonexpect!(c, token) = eat!(c,token) || jsonexpected(c,token)
-@noinline jsonexpected(c,token) = jsonerror(c,"expected $(repr(string(token)))")
+@inline jsonexpect!(c, token) = eat!(c, token) || jsonexpected(c, token)
+@noinline jsonexpected(c, token) = jsonerror(c, "expected $(repr(string(token)))")
 
 function jsonhex!(c)
     value = 0
-    for _ in 1:4
+    for _ = 1:4
         byte = Int(jsonpeek(c))
         digit = if 0x30 <= byte <= 0x39
             byte - 0x30
@@ -73,36 +73,37 @@ function jsonescape!(io, c)
 end
 
 # Reuse known unescaped object keys; other keys are still decoded as JSON strings.
-const JSON_SCHEMA_KEYS = let keys = (
-    "meta","format","version","ie","in","il","str","num","pre","i","succ","param","max","imax",
-    "app","arg","fn","const","name","us","forallE","lam","binderInfo","body","type","bvar",
-    "sort","letE","value","proj","typeName","idx","struct","natVal","strVal","mdata","expr",
-    "def","thm","axiom","opaque","inductive","quot","all","levelParams","safety","isUnsafe",
-    "hints","regular","types","ctors","recs","numParams","numIndices","numMotives","numMinors",
-    "numFields","numNested","isRec","isReflexive","induct","cidx","rules","ctor","nfields","rhs",
-    "kind","mk","lift","ind","k")
-    Dict(key=>key for key in keys)
-end
+const JSON_SCHEMA_KEYS =
+    let keys = (
+            "meta", "format", "version", "ie", "in", "il", "str", "num", "pre", "i", "succ", "param", "max", "imax",
+            "app", "arg", "fn", "const", "name", "us", "forallE", "lam", "binderInfo", "body", "type", "bvar",
+            "sort", "letE", "value", "proj", "typeName", "idx", "struct", "natVal", "strVal", "mdata", "expr",
+            "def", "thm", "axiom", "opaque", "inductive", "quot", "all", "levelParams", "safety", "isUnsafe",
+            "hints", "regular", "types", "ctors", "recs", "numParams", "numIndices", "numMotives", "numMinors",
+            "numFields", "numNested", "isRec", "isReflexive", "induct", "cidx", "rules", "ctor", "nfields", "rhs",
+            "kind", "mk", "lift", "ind", "k")
+        Dict(key => key for key in keys)
+    end
 
-function rawjsonstring(c,start,::Val{Key})::String where Key
-    text = SubString(c.text,start,prevind(c.text,c.i))
+function rawjsonstring(c, start, ::Val{Key})::String where {Key}
+    text = SubString(c.text, start, prevind(c.text, c.i))
     if Key
-        known = get(JSON_SCHEMA_KEYS,text,nothing)
+        known = get(JSON_SCHEMA_KEYS, text, nothing)
         isnothing(known) || return known
     end
-    validjsonstring(c,String(text))
+    validjsonstring(c, String(text))
 end
-function validjsonstring(c,value::String)::String
+function validjsonstring(c, value::String)::String
     isvalid(value) || jsonerror(c, "invalid UTF-8 in string")
     value
 end
 
 function jsonstringresult!(c, start, buffer, key::Val)
     result = if isnothing(buffer)
-        rawjsonstring(c,start,key)
+        rawjsonstring(c, start, key)
     else
         write(buffer, @view codeunits(c.text)[start:c.i-1])
-        validjsonstring(c,String(take!(buffer)))
+        validjsonstring(c, String(take!(buffer)))
     end
     c.i += 1
     result
@@ -116,7 +117,7 @@ function jsonstringescape!(c, start, buffer)
     buffer
 end
 
-function jsonstring!(c,key::Val=Val(false))::String
+function jsonstring!(c, key::Val = Val(false))::String
     jsonexpect!(c, '"')
     start = c.i
     buffer = nothing
@@ -151,7 +152,7 @@ function jsoninteger!(c)
     jsondigit(c) || jsonerror(c, "expected a digit")
     value = UInt(0)
     @inbounds while i <= ncodeunits(text)
-        digit = (codeunit(text,i) - 0x30) % UInt
+        digit = (codeunit(text, i) - 0x30) % UInt
         digit <= 9 || break
         value = 10value + digit
         i += 1
@@ -165,7 +166,7 @@ function jsonfloat!(c, start)
         eat!(c, '+') || eat!(c, '-')
         jsondigits!(c)
     end
-    parse(Float64,SubString(c.text,start,c.i-1))
+    parse(Float64, SubString(c.text, start, c.i - 1))
 end
 const JSON_INT_DIGITS = ndigits(typemax(Int)) - 1
 function jsonnumber!(c)
@@ -178,7 +179,7 @@ function jsonnumber!(c)
     else
         jsoninteger!(c)
     end
-    jsonpeek(c) in (0x2e,0x65,0x45) && return jsonfloat!(c,start)
+    jsonpeek(c) in (0x2e, 0x65, 0x45) && return jsonfloat!(c, start)
     if c.i - digits <= JSON_INT_DIGITS
         return negative ? -Int(value) : Int(value)
     end
@@ -192,7 +193,7 @@ function jsonobject!(c, depth)
     jsonspace!(c)
     eat!(c, '}') && return fields
     while true
-        key = jsonstring!(c,Val(true))
+        key = jsonstring!(c, Val(true))
         haskey(fields, key) && jsonerror(c, "duplicate property $(repr(key))")
         jsonspace!(c)
         jsonexpect!(c, ':')

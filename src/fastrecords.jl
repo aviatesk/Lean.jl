@@ -14,8 +14,8 @@ function Token(text::String)
     n = sizeof(text)
     n <= 32 || throw(ArgumentError("token longer than 32 bytes"))
     byte(j, full) = j <= n ? full : zero(full)
-    word(k) = foldr((j, w) -> (w << 8) | byte(j, UInt64(codeunit(text, min(j, n)))), 8k-7:8k; init=UInt64(0))
-    mask(k) = foldr((j, w) -> (w << 8) | byte(j, UInt64(0xff)), 8k-7:8k; init=UInt64(0))
+    word(k) = foldr((j, w) -> (w << 8) | byte(j, UInt64(codeunit(text, min(j, n)))), 8k-7:8k; init = UInt64(0))
+    mask(k) = foldr((j, w) -> (w << 8) | byte(j, UInt64(0xff)), 8k-7:8k; init = UInt64(0))
     Token(ntuple(word, 4), ntuple(mask, 4), n)
 end
 
@@ -95,12 +95,12 @@ end
 end
 
 # Four zero-padded decimal digits packed in input byte order.
-const DECIMAL4 = let table = Memory{UInt32}(undef,10000)
-    for x in 0:9999
-        a,b = divrem(x,100)
-        c,d = divrem(a,10)
-        e,f = divrem(b,10)
-        table[x+1] = UInt32(c+48) | (UInt32(d+48) << 8) | (UInt32(e+48) << 16) | (UInt32(f+48) << 24)
+const DECIMAL4 = let table = Memory{UInt32}(undef, 10000)
+    for x = 0:9999
+        a, b = divrem(x, 100)
+        c, d = divrem(a, 10)
+        e, f = divrem(b, 10)
+        table[x+1] = UInt32(c + 48) | (UInt32(d + 48) << 8) | (UInt32(e + 48) << 16) | (UInt32(f + 48) << 24)
     end
     table
 end
@@ -144,14 +144,14 @@ const T_CONST = Token("{\"const\":{\"name\":")
 const T_US = Token(",\"us\":[")
 
 # Match a known seven- or eight-digit expression ID and the record terminator.
-@inline function predictapp(base::Ptr{UInt8},p::Int,id::Int)::Int
-    hi,lo = divrem(id,10000)
+@inline function predictapp(base::Ptr{UInt8}, p::Int, id::Int)::Int
+    hi, lo = divrem(id, 10000)
     digits = UInt64(@inbounds DECIMAL4[hi+1]) | (UInt64(@inbounds DECIMAL4[lo+1]) << 32)
     if id < 10_000_000
-        (load64(base+p-1) & 0x00ffffffffffffff) == digits >> 8 || return 0
-        return hastoken(base,p+7,T_END1) ? p+9 : 0
+        (load64(base + p - 1) & 0x00ffffffffffffff) == digits >> 8 || return 0
+        return hastoken(base, p + 7, T_END1) ? p + 9 : 0
     end
-    load64(base+p-1) == digits && hastoken(base,p+8,T_END1) ? p+10 : 0
+    load64(base + p - 1) == digits && hastoken(base, p + 8, T_END1) ? p + 10 : 0
 end
 
 # Positions are valid references to existing, densely numbered objects.
@@ -161,33 +161,33 @@ end
 @inline nextnode(e::ExportEnv, id::Int) = e.termids.firstgap == typemax(Int32) && id == length(e.nodes)
 
 # Return zero for a missing raw ID; the general reader reports its exact error.
-@inline function compactref(items,ids,raw::Int)::Int32
+@inline function compactref(items, ids, raw::Int)::Int32
     if raw < ids.firstgap
-        return raw < length(items) ? Int32(raw+1) : Int32(0)
+        return raw < length(items) ? Int32(raw + 1) : Int32(0)
     end
-    get(ids.sparse,Int32(raw),Int32(0))
+    get(ids.sparse, Int32(raw), Int32(0))
 end
-@inline function compactnewnode(e::ExportEnv,id::Int)::Bool
+@inline function compactnewnode(e::ExportEnv, id::Int)::Bool
     ids = e.termids
     gap = ids.firstgap
     gap == typemax(Int32) && return id >= length(e.nodes)
-    id >= gap && !haskey(ids.sparse,Int32(id))
+    id >= gap && !haskey(ids.sparse, Int32(id))
 end
 
-@noinline function sparsebinder!(e::ExportEnv,tag::TermTag,id::Int,name::Int,type::Int,body::Int)::Bool
-    compactnewnode(e,id) || return false
-    compactref(e.names,e.nameids,name) != 0 || return false
-    dom = compactref(e.nodes,e.termids,type)
-    bod = compactref(e.nodes,e.termids,body)
+@noinline function sparsebinder!(e::ExportEnv, tag::TermTag, id::Int, name::Int, type::Int, body::Int)::Bool
+    compactnewnode(e, id) || return false
+    compactref(e.names, e.nameids, name) != 0 || return false
+    dom = compactref(e.nodes, e.termids, type)
+    bod = compactref(e.nodes, e.termids, body)
     dom != 0 && bod != 0 || return false
-    addnode!(e,id,Node(tag,dom,bod))
+    addnode!(e, id, Node(tag, dom, bod))
     true
 end
-@noinline function sparseconst!(e::ExportEnv,id::Int,name::Int)::Bool
-    compactnewnode(e,id) || return false
-    i = compactref(e.names,e.nameids,name)
+@noinline function sparseconst!(e::ExportEnv, id::Int, name::Int)::Bool
+    compactnewnode(e, id) || return false
+    i = compactref(e.names, e.nameids, name)
     i != 0 || return false
-    addnode!(e,id,Node(ConstTerm,e.names[i],levelsid(e,e.levelbuf)))
+    addnode!(e, id, Node(ConstTerm, e.names[i], levelsid(e, e.levelbuf)))
     true
 end
 
@@ -196,26 +196,26 @@ end
     ids = e.termids
     count = length(e.nodes)
     gap = ids.firstgap == typemax(Int32) ? count : Int(ids.firstgap)
-    id >= gap && !haskey(ids.sparse,Int32(id)) || return false
-    f = fn < gap ? Int32(fn+1) : get(ids.sparse,Int32(fn),Int32(0))
-    a = arg < gap ? Int32(arg+1) : get(ids.sparse,Int32(arg),Int32(0))
+    id >= gap && !haskey(ids.sparse, Int32(id)) || return false
+    f = fn < gap ? Int32(fn + 1) : get(ids.sparse, Int32(fn), Int32(0))
+    a = arg < gap ? Int32(arg + 1) : get(ids.sparse, Int32(arg), Int32(0))
     f != 0 && a != 0 || return false
     ids.firstgap = Int32(gap)
-    ids.sparse[Int32(id)] = Int32(count+1)
-    facts = applicationfacts!(e,f,a)
-    push!(e.nodes,withflags(applicationnode(e,f,a),facts))
+    ids.sparse[Int32(id)] = Int32(count + 1)
+    facts = applicationfacts!(e, f, a)
+    push!(e.nodes, withflags(applicationnode(e, f, a), facts))
     true
 end
 
 @inline function pushapp!(e::ExportEnv, id::Int, fn::Int, arg::Int)::Bool
-    nextnode(e, id) && fn < id && arg < id || return pushsparseapp!(e,id,fn,arg)
-    pushdenseapp!(e,fn,arg)
+    nextnode(e, id) && fn < id && arg < id || return pushsparseapp!(e, id, fn, arg)
+    pushdenseapp!(e, fn, arg)
     true
 end
 
 # Both operands precede the next dense ID. Their cached flags combine in the
 # same way as the corresponding expression facts.
-@inline function pushdenseapp!(e::ExportEnv,fn::Int,arg::Int)
+@inline function pushdenseapp!(e::ExportEnv, fn::Int, arg::Int)
     f, a = Int32(fn + 1), Int32(arg + 1)
     fnode, anode = @inbounds e.nodes[f], e.nodes[a]
     ff, af = @inbounds e.facts[f], e.facts[a]
@@ -237,9 +237,9 @@ end
     start = i + T_IE.len
     id = length(e.nodes)
     if 1_000_000 <= id < 100_000_000 && e.termids.firstgap == typemax(Int32) && fn < id && arg < id
-        j = predictapp(base,start,id)
+        j = predictapp(base, start, id)
         if j != 0
-            pushdenseapp!(e,fn,arg)
+            pushdenseapp!(e, fn, arg)
             return j
         end
     end
@@ -269,7 +269,7 @@ end
 end
 @inline function pushbinder!(e::ExportEnv, tag::TermTag, id::Int, name::Int, type::Int, body::Int)::Bool
     nextnode(e, id) && type < id && body < id && densename(e, name) ||
-        return sparsebinder!(e,tag,id,name,type,body)
+        return sparsebinder!(e, tag, id, name, type, body)
     dom, bod = Int32(type + 1), Int32(body + 1)
     d, b = e.facts[dom], e.facts[bod]
     facts = ExprFacts(
@@ -318,7 +318,8 @@ end
     i != 0 && hastoken(base, i, T_NAME) || return (0, 0, 0, 0, 0)
     name, i = index(base, i + T_NAME.len)
     i != 0 || return (0, 0, 0, 0, 0)
-    i = hastoken(base, i, T_NONDEP_FALSE) ? i + T_NONDEP_FALSE.len :
+    i =
+        hastoken(base, i, T_NONDEP_FALSE) ? i + T_NONDEP_FALSE.len :
         hastoken(base, i, T_NONDEP_TRUE) ? i + T_NONDEP_TRUE.len : 0
     i != 0 || return (0, 0, 0, 0, 0)
     type, i = index(base, i)
@@ -398,14 +399,14 @@ end
 
 # The universe list `[a,b,...]` after `"us":[` collected into `e.levelbuf`;
 # returns the offset after the closing bracket, or zero.
-@inline levelindex(e::ExportEnv,x::Int,::Val{true}) = x < length(e.levels) ? x+1 : 0
-@inline levelindex(e::ExportEnv,x::Int,::Val{false}) = Int(compactref(e.levels,e.levelids,x))
+@inline levelindex(e::ExportEnv, x::Int, ::Val{true}) = x < length(e.levels) ? x + 1 : 0
+@inline levelindex(e::ExportEnv, x::Int, ::Val{false}) = Int(compactref(e.levels, e.levelids, x))
 
 @inline function levellist!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     empty!(e.levelbuf)
     byteat(base, p) == UInt8(']') && return p + 1
     e.levelids.firstgap == typemax(Int32) ?
-        levellist!(e,base,p,Val(true)) : levellist!(e,base,p,Val(false))
+    levellist!(e, base, p, Val(true)) : levellist!(e, base, p, Val(false))
 end
 
 @inline function levellist!(e::ExportEnv, base::Ptr{UInt8}, p::Int, dense::Val)::Int
@@ -413,7 +414,7 @@ end
     while true
         x, p = index(base, p)
         p != 0 || return 0
-        i = levelindex(e,x,dense)
+        i = levelindex(e, x, dense)
         i != 0 || return 0
         push!(buf, e.levels[i])
         c = byteat(base, p)
@@ -427,13 +428,13 @@ end
     hastoken(base, p, T_CONST) || return 0
     name, i = index(base, p + T_CONST.len)
     i != 0 && hastoken(base, i, T_US) || return 0
-    i = levellist!(e,base,i+T_US.len)
+    i = levellist!(e, base, i + T_US.len)
     i != 0 && hastoken(base, i, T_IE) || return 0
     id, i = index(base, i + T_IE.len)
     i != 0 && hastoken(base, i, T_END1) || return 0
-    nextnode(e,id) && densename(e,name) ||
-        return sparseconst!(e,id,name) ? i + T_END1.len : 0
-    addnode!(e,id,Node(ConstTerm,e.names[name+1],levelsid(e,e.levelbuf)))
+    nextnode(e, id) && densename(e, name) ||
+        return sparseconst!(e, id, name) ? i + T_END1.len : 0
+    addnode!(e, id, Node(ConstTerm, e.names[name+1], levelsid(e, e.levelbuf)))
     i + T_END1.len
 end
 
@@ -445,14 +446,15 @@ end
         w = load64(base + (p - 1 + n))
         quote_ = w ⊻ 0x2222222222222222
         slash = w ⊻ 0x5c5c5c5c5c5c5c5c
-        special = ((quote_ - 0x0101010101010101) & ~quote_) | ((slash - 0x0101010101010101) & ~slash) |
+        special =
+            ((quote_ - 0x0101010101010101) & ~quote_) | ((slash - 0x0101010101010101) & ~slash) |
             ((w - 0x2020202020202020) & ~w) | w
         special &= 0x8080808080808080
         if special != 0
             i = n + (trailing_zeros(special) >> 3)
             c = byteat(base, p + i)
             c == 0x22 && return i
-            return c >= 0x80 ? utf8textlength(base,p,i) : -1
+            return c >= 0x80 ? utf8textlength(base, p, i) : -1
         end
         n += 8
     end
@@ -461,10 +463,10 @@ end
 @noinline function utf8textlength(base::Ptr{UInt8}, p::Int, first::Int)::Int
     n = first
     while true
-        c = byteat(base, p+n)
+        c = byteat(base, p + n)
         if c == 0x22
-            bytes = unsafe_wrap(Vector{UInt8},base+(p-1+first),n-first)
-            return isvalid(String,bytes) ? n : -1
+            bytes = unsafe_wrap(Vector{UInt8}, base + (p - 1 + first), n - first)
+            return isvalid(String, bytes) ? n : -1
         end
         (c < 0x20 || c == 0x5c) && return -1
         n += 1
@@ -550,88 +552,88 @@ struct ConstantFields
 end
 
 function theoremparams(base::Ptr{UInt8}, p::Int)
-    params = ntuple(_ -> Int32(0),Val(8))
+    params = ntuple(_ -> Int32(0), Val(8))
     n = 0
-    byteat(base,p) == UInt8(']') && return params,n,p
+    byteat(base, p) == UInt8(']') && return params, n, p
     while n < 8
-        x,p = index(base,p)
-        p != 0 || return params,n,0
+        x, p = index(base, p)
+        p != 0 || return params, n, 0
         n += 1
-        params = Base.setindex(params,Int32(x),n)
-        c = byteat(base,p)
-        c == UInt8(']') && return params,n,p
-        c == UInt8(',') || return params,n,0
+        params = Base.setindex(params, Int32(x), n)
+        c = byteat(base, p)
+        c == UInt8(']') && return params, n, p
+        c == UInt8(',') || return params, n, 0
         p += 1
     end
-    params,n,0
+    params, n, 0
 end
 
 # Match `],"name":N<typetoken>T,"value":V}}` and return (N, T, V, offset after) or zeros.
 @inline function constanttail(base::Ptr{UInt8}, i::Int, typetoken::Token)::NTuple{4,Int}
-    hastoken(base,i,T_THM_NAME) || return (0,0,0,0)
-    id,i = index(base,i+T_THM_NAME.len)
-    i != 0 && hastoken(base,i,typetoken) || return (0,0,0,0)
-    ty,i = index(base,i+typetoken.len)
-    i != 0 && hastoken(base,i,T_VALUE) || return (0,0,0,0)
-    val,i = index(base,i+T_VALUE.len)
-    i != 0 && hastoken(base,i,T_END2) || return (0,0,0,0)
-    (id,ty,val,i)
+    hastoken(base, i, T_THM_NAME) || return (0, 0, 0, 0)
+    id, i = index(base, i + T_THM_NAME.len)
+    i != 0 && hastoken(base, i, typetoken) || return (0, 0, 0, 0)
+    ty, i = index(base, i + typetoken.len)
+    i != 0 && hastoken(base, i, T_VALUE) || return (0, 0, 0, 0)
+    val, i = index(base, i + T_VALUE.len)
+    i != 0 && hastoken(base, i, T_END2) || return (0, 0, 0, 0)
+    (id, ty, val, i)
 end
 
-function fasttheorem!(f::F,e::ExportEnv,base::Ptr{UInt8},p::Int)::Bool where F
-    hastoken(base,p,T_THM) || return false
-    allid,i = index(base,p+T_THM.len)
-    i != 0 && hastoken(base,i,T_PARAMS) || return false
-    params,nparams,i = theoremparams(base,i+T_PARAMS.len)
+function fasttheorem!(f::F, e::ExportEnv, base::Ptr{UInt8}, p::Int)::Bool where {F}
+    hastoken(base, p, T_THM) || return false
+    allid, i = index(base, p + T_THM.len)
+    i != 0 && hastoken(base, i, T_PARAMS) || return false
+    params, nparams, i = theoremparams(base, i + T_PARAMS.len)
     i != 0 || return false
-    id,ty,val,i = constanttail(base,i,T_THM_TYPE)
+    id, ty, val, i = constanttail(base, i, T_THM_TYPE)
     i != 0 || return false
-    f(e,"thm",ConstantFields(Int32(allid),params,nparams,Int32(id),Int32(ty),Int32(val),0))
+    f(e, "thm", ConstantFields(Int32(allid), params, nparams, Int32(id), Int32(ty), Int32(val), 0))
     true
 end
 
 # The unfolding height of the hint after `"hints":` and the offset after the
 # following `"levelParams":[`, or zeros.
 @inline function hintfields(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
-    hastoken(base,p,T_ABBREV) && return (typemax(Int),p+T_ABBREV.len)
-    hastoken(base,p,T_OPAQUE_HINT) && return (0,p+T_OPAQUE_HINT.len)
-    hastoken(base,p,T_REGULAR) || return (0,0)
-    height,i = index(base,p+T_REGULAR.len)
-    i != 0 && hastoken(base,i,T_REGULAR_END) ? (height+1,i+T_REGULAR_END.len) : (0,0)
+    hastoken(base, p, T_ABBREV) && return (typemax(Int), p + T_ABBREV.len)
+    hastoken(base, p, T_OPAQUE_HINT) && return (0, p + T_OPAQUE_HINT.len)
+    hastoken(base, p, T_REGULAR) || return (0, 0)
+    height, i = index(base, p + T_REGULAR.len)
+    i != 0 && hastoken(base, i, T_REGULAR_END) ? (height + 1, i + T_REGULAR_END.len) : (0, 0)
 end
 
-function fastdef!(f::F,e::ExportEnv,base::Ptr{UInt8},p::Int)::Bool where F
-    hastoken(base,p,T_DEF) || return false
-    allid,i = index(base,p+T_DEF.len)
-    i != 0 && hastoken(base,i,T_HINTS) || return false
-    hint,i = hintfields(base,i+T_HINTS.len)
+function fastdef!(f::F, e::ExportEnv, base::Ptr{UInt8}, p::Int)::Bool where {F}
+    hastoken(base, p, T_DEF) || return false
+    allid, i = index(base, p + T_DEF.len)
+    i != 0 && hastoken(base, i, T_HINTS) || return false
+    hint, i = hintfields(base, i + T_HINTS.len)
     i != 0 || return false
-    params,nparams,i = theoremparams(base,i)
+    params, nparams, i = theoremparams(base, i)
     i != 0 || return false
-    id,ty,val,i = constanttail(base,i,T_SAFE_TYPE)
+    id, ty, val, i = constanttail(base, i, T_SAFE_TYPE)
     i != 0 || return false
-    f(e,"def",ConstantFields(Int32(allid),params,nparams,Int32(id),Int32(ty),Int32(val),hint))
+    f(e, "def", ConstantFields(Int32(allid), params, nparams, Int32(id), Int32(ty), Int32(val), hint))
     true
 end
 
-function fastopaque!(f::F,e::ExportEnv,base::Ptr{UInt8},p::Int)::Bool where F
-    hastoken(base,p,T_OPAQUE) || return false
-    allid,i = index(base,p+T_OPAQUE.len)
-    i != 0 && hastoken(base,i,T_SAFE) || return false
-    hastoken(base,i+T_SAFE.len,T_LEVELPARAMS) || return false
-    params,nparams,i = theoremparams(base,i+T_SAFE.len+T_LEVELPARAMS.len)
+function fastopaque!(f::F, e::ExportEnv, base::Ptr{UInt8}, p::Int)::Bool where {F}
+    hastoken(base, p, T_OPAQUE) || return false
+    allid, i = index(base, p + T_OPAQUE.len)
+    i != 0 && hastoken(base, i, T_SAFE) || return false
+    hastoken(base, i + T_SAFE.len, T_LEVELPARAMS) || return false
+    params, nparams, i = theoremparams(base, i + T_SAFE.len + T_LEVELPARAMS.len)
     i != 0 || return false
-    id,ty,val,i = constanttail(base,i,T_THM_TYPE)
+    id, ty, val, i = constanttail(base, i, T_THM_TYPE)
     i != 0 || return false
-    f(e,"opaque",ConstantFields(Int32(allid),params,nparams,Int32(id),Int32(ty),Int32(val),0))
+    f(e, "opaque", ConstantFields(Int32(allid), params, nparams, Int32(id), Int32(ty), Int32(val), 0))
     true
 end
 
 # Whether a compact constant record at `p` was recognized and passed to `f`.
-function fastdeclaration!(f::F,e::ExportEnv,base::Ptr{UInt8},p::Int)::Bool where F
-    c = byteat(base,p+2)
-    c == UInt8('t') && return fasttheorem!(f,e,base,p)
-    c == UInt8('d') && return fastdef!(f,e,base,p)
-    c == UInt8('o') && return fastopaque!(f,e,base,p)
+function fastdeclaration!(f::F, e::ExportEnv, base::Ptr{UInt8}, p::Int)::Bool where {F}
+    c = byteat(base, p + 2)
+    c == UInt8('t') && return fasttheorem!(f, e, base, p)
+    c == UInt8('d') && return fastdef!(f, e, base, p)
+    c == UInt8('o') && return fastopaque!(f, e, base, p)
     false
 end

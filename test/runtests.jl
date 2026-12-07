@@ -34,7 +34,7 @@ fixturelines(file) = readlines(joinpath(@__DIR__, "fixtures", file))
         """{"forallE":{"binderInfo":"default","body":3,"name":0,"type":0},"ie":4}""",
         """{"ie":5,"lam":{"binderInfo":"default","body":1,"name":0,"type":1}}""",
         """{"ie":6,"lam":{"binderInfo":"default","body":5,"name":0,"type":0}}""",
-        """{"def":{"name":1,"levelParams":[],"type":4,"value":6,"safety":"safe","all":[1]}}""",
+        """{"def":{"name":1,"levelParams":[],"type":4,"value":6,"safety":"safe","all":[1]}}"""
     ]
     valid = join(records, "\n")
     @test verdict(valid) == 0
@@ -46,34 +46,34 @@ fixturelines(file) = readlines(joinpath(@__DIR__, "fixtures", file))
 end
 
 # The generic body type can be the bound local itself or a Pi over it.
-function dependentredexcase(returnslocal; wrong=false)
+function dependentredexcase(returnslocal; wrong = false)
     x = Export()
-    p, f, result = (name!(x,label) for label in ("P","f","result"))
-    prop, ty = esort!(x,0), esort!(x,lsucc!(x,0))
-    x₀ = ebvar!(x,0)
-    axiom!(x,p,prop)
-    axiom!(x,f,epi!(x,ty,x₀))
-    body = returnslocal ? eapp!(x,econst!(x,f),x₀) : elam!(x,x₀,x₀)
-    applied = eapp!(x,elam!(x,ty,body),returnslocal && wrong ? ty : prop)
-    value = returnslocal ? applied : eapp!(x,applied,wrong ? ty : econst!(x,p))
-    def!(x,result,prop,value)
+    p, f, result = (name!(x, label) for label in ("P", "f", "result"))
+    prop, ty = esort!(x, 0), esort!(x, lsucc!(x, 0))
+    x₀ = ebvar!(x, 0)
+    axiom!(x, p, prop)
+    axiom!(x, f, epi!(x, ty, x₀))
+    body = returnslocal ? eapp!(x, econst!(x, f), x₀) : elam!(x, x₀, x₀)
+    applied = eapp!(x, elam!(x, ty, body), returnslocal && wrong ? ty : prop)
+    value = returnslocal ? applied : eapp!(x, applied, wrong ? ty : econst!(x, p))
+    def!(x, result, prop, value)
     verdict(x)
 end
 
 @testset "checked dependent redexes" begin
-    for returnslocal in (false,true)
+    for returnslocal in (false, true)
         @test dependentredexcase(returnslocal) == 0
-        @test dependentredexcase(returnslocal; wrong=true) == 1
+        @test dependentredexcase(returnslocal; wrong = true) == 1
     end
     # (fun A : Type 1 => (fun x : A => x) Prop) Type would type-check
     # only if A were incorrectly specialized before checking the lambda.
     x = Export()
-    result = name!(x,"result")
-    one = lsucc!(x,0)
-    prop, ty, ty₁ = esort!(x,0), esort!(x,one), esort!(x,lsucc!(x,one))
-    x₀ = ebvar!(x,0)
-    body = eapp!(x,elam!(x,x₀,x₀),prop)
-    def!(x,result,ty,eapp!(x,elam!(x,ty₁,body),ty))
+    result = name!(x, "result")
+    one = lsucc!(x, 0)
+    prop, ty, ty₁ = esort!(x, 0), esort!(x, one), esort!(x, lsucc!(x, one))
+    x₀ = ebvar!(x, 0)
+    body = eapp!(x, elam!(x, x₀, x₀), prop)
+    def!(x, result, ty, eapp!(x, elam!(x, ty₁, body), ty))
     @test verdict(x) == 1
 end
 
@@ -81,12 +81,12 @@ end
 # numeric components), levels, sorts, constants with universe arguments, binders,
 # bound variables and applications.
 function layoutuniverses!(x, A, c, c1, c2, c3, u, v, numeric, one, lu, lv, prop, Pc)
-    axiom!(x, A, esort!(x, lu); params=[u, v])
+    axiom!(x, A, esort!(x, lu); params = [u, v])
     sort1 = esort!(x, one)
     def!(x, c, sort1, econst!(x, A, [one, 0]))
     def!(x, c1, sort1, econst!(x, A, [one, 0]))
     def!(x, c2, prop, econst!(x, A, [0, one]))
-    def!(x, c3, esort!(x, lv), econst!(x, A, [lv, lu]); params=[u, v])
+    def!(x, c3, esort!(x, lv), econst!(x, A, [lv, lu]); params = [u, v])
     axiom!(x, numeric, Pc)
 end
 
@@ -111,11 +111,11 @@ end
 @testset "record layouts" begin
     x = layoutexport()
     @test verdict(x) == 0
-    for style in (SPACED, REVERSED, Style(pad=" "), Style(colon=" : ")), eol in ("\n", "\r\n")
+    for style in (SPACED, REVERSED, Style(pad = " "), Style(colon = " : ")), eol in ("\n", "\r\n")
         @test verdict(x; style, eol) == 0
     end
-    @test verdict(x; final=false) == 0
-    @test verdict(x; eol="\r\n", final=false) == 0
+    @test verdict(x; final = false) == 0
+    @test verdict(x; eol = "\r\n", final = false) == 0
     # Universe arguments keep their order: A.{1,0} : Sort 1 but A.{0,1} : Sort 0.
     bad = replace(exporttext(x), "\"us\":[1,0]" => "\"us\":[0,1]")
     @test verdict(bad) == 1
@@ -129,24 +129,24 @@ end
 @testset "malformed records" begin
     text = exporttext(layoutexport())
     app = match(r"\{\"app\":\{\"arg\":\d+,\"fn\":\d+\},\"ie\":\d+\}", text).match
-    @test verdict(replace(text, app => app * "junk"; count=1)) == 1
-    @test verdict(replace(text, app => app * " true"; count=1)) == 1
-    @test verdict(replace(text, app => app[1:end-1]; count=1)) == 1
-    @test verdict(replace(text, app => replace(app, "\"fn\":" => "\"fn\": "); count=1)) == 0
-    @test verdict(replace(text, app => replace(app, "\"ie\":" => "\"ie\":0"); count=1)) == 1
-    @test verdict(replace(text, app => replace(app, r"\"fn\":\d+" => "\"fn\":2147483647"); count=1)) == 1
-    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":-1"); count=1)) == 1
-    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":99999999"); count=1)) == 1
-    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":1.0"); count=1)) == 1
-    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":true"); count=1)) == 1
-    @test verdict(replace(text, app => "[]"; count=1)) == 1
-    @test verdict(replace(text, app => "null"; count=1)) == 1
-    @test verdict(replace(text, app => "{}"; count=1)) == 1
-    @test verdict(replace(text, app => "{\"ie\":3,\"ie\":4}"; count=1)) == 1
+    @test verdict(replace(text, app => app * "junk"; count = 1)) == 1
+    @test verdict(replace(text, app => app * " true"; count = 1)) == 1
+    @test verdict(replace(text, app => app[1:end-1]; count = 1)) == 1
+    @test verdict(replace(text, app => replace(app, "\"fn\":" => "\"fn\": "); count = 1)) == 0
+    @test verdict(replace(text, app => replace(app, "\"ie\":" => "\"ie\":0"); count = 1)) == 1
+    @test verdict(replace(text, app => replace(app, r"\"fn\":\d+" => "\"fn\":2147483647"); count = 1)) == 1
+    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":-1"); count = 1)) == 1
+    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":99999999"); count = 1)) == 1
+    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":1.0"); count = 1)) == 1
+    @test verdict(replace(text, app => replace(app, r"\"arg\":\d+" => "\"arg\":true"); count = 1)) == 1
+    @test verdict(replace(text, app => "[]"; count = 1)) == 1
+    @test verdict(replace(text, app => "null"; count = 1)) == 1
+    @test verdict(replace(text, app => "{}"; count = 1)) == 1
+    @test verdict(replace(text, app => "{\"ie\":3,\"ie\":4}"; count = 1)) == 1
     @test verdict(HEADER) == 0
     @test verdict("") == 1
     @test verdict(HEADER * "\n{\"unknown\":{}}") == 2
-    @test verdict(replace(text, "\"axiom\":{" => "\"axiom\":{\"isUnsafe\":true,"; count=1)) == 1
+    @test verdict(replace(text, "\"axiom\":{" => "\"axiom\":{\"isUnsafe\":true,"; count = 1)) == 1
 end
 
 @testset "records crossing input blocks" begin
@@ -159,7 +159,7 @@ end
         return exporttext(x)
     end
     tail = "αz𝄞y"
-    for pad in (2^20 - 50):(2^20 - 20)
+    for pad = (2^20-50):(2^20-20)
         text = longname(pad, tail)
         @test verdict(text) == 0
     end
@@ -173,8 +173,8 @@ end
     for pad in (2^20 - 40, 2^20 - 31, 2^20 - 30, 2^20 - 29)
         row(id, spelled) = """{"in":$id,"str":{"pre":0,"str":"$(repeat("a", pad))$spelled"}}"""
         rows = [HEADER, row(1, "α𝄞"), row(2, "\\u03b1\\ud834\\udd1e"), """{"ie":0,"sort":0}""",
-                """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
-                """{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}"""]
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}"""]
         @test occursin("duplicate", message(join(rows, "\n")))
         rows[3] = row(2, "\\u03b1\\ud834\\udd1f")
         @test verdict(join(rows, "\n")) == 0
@@ -182,8 +182,9 @@ end
 end
 
 @testset "raw UTF-8 name components" begin
-    exportname(spelling) = join([HEADER, """{"in":1,"str":{"pre":0,"str":"$spelling"}}""",
-        """{"ie":0,"sort":0}""", """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"""], "\n")
+    exportname(spelling) = join(
+        [HEADER, """{"in":1,"str":{"pre":0,"str":"$spelling"}}""",
+            """{"ie":0,"sort":0}""", """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"""], "\n")
     @test verdict(exportname("prefixα𝄞")) == 0
     @test verdict(exportname("prefixα\\ud834\\udd1e")) == 0
     for bytes in ([0x80], [0xc0, 0xaf], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xf0, 0x9d, 0x84])
@@ -203,7 +204,7 @@ end
         return join([HEADER; pads], "\n") * "\n"
     end
     # Each application record is at the block end for some shift.
-    for shift in -8:2:130
+    for shift = -8:2:130
         @test verdict(padded(shift)) == 0
     end
     mktemp() do path, io
@@ -220,7 +221,7 @@ end
         """{"il":8,"succ":0}""",
         """{"il":1,"succ":8}""",
         """{"ie":300000000,"sort":1}""",
-        """{"axiom":{"name":9,"type":300000000,"levelParams":[],"isUnsafe":false}}""",
+        """{"axiom":{"name":9,"type":300000000,"levelParams":[],"isUnsafe":false}}"""
     ]
     text = join(records, "\n")
     @test verdict(text) == 0
@@ -232,19 +233,19 @@ end
 function sparsebinders()
     x = Export()
     x.names = 9
-    u, p, identity = (name!(x,label) for label in ("u","P","id"))
+    u, p, identity = (name!(x, label) for label in ("u", "P", "id"))
     x.levels = 8
-    lu = lparam!(x,u)
+    lu = lparam!(x, u)
     x.exprs = 30
-    axiom!(x,p,esort!(x,lu); params=[u])
+    axiom!(x, p, esort!(x, lu); params = [u])
     x.exprs = 48
-    pc = econst!(x,p,[lu])
+    pc = econst!(x, p, [lu])
     x.exprs = 34
-    body = ebvar!(x,0)
+    body = ebvar!(x, 0)
     x.exprs = 66
-    ty = epi!(x,pc,pc; name=u)
-    value = elam!(x,pc,body; name=u)
-    def!(x,identity,ty,value; params=[u])
+    ty = epi!(x, pc, pc; name = u)
+    value = elam!(x, pc, body; name = u)
+    def!(x, identity, ty, value; params = [u])
     x
 end
 
@@ -252,12 +253,12 @@ end
     x = sparsebinders()
     text = exporttext(x)
     @test verdict(text) == 0
-    @test verdict(x; style=REVERSED) == 0
-    @test verdict(x; eol="\r\n") == 0
-    @test verdict(replace(text,"\"us\":[8]" => "\"us\":[7]")) == 1
-    @test verdict(replace(text,"\"body\":34" => "\"body\":68")) == 1
-    @test verdict(replace(text,"\"name\":9,\"type\":48" => "\"name\":8,\"type\":48")) == 1
-    @test verdict(replace(text,"\"ie\":67" => "\"ie\":66")) == 1
+    @test verdict(x; style = REVERSED) == 0
+    @test verdict(x; eol = "\r\n") == 0
+    @test verdict(replace(text, "\"us\":[8]" => "\"us\":[7]")) == 1
+    @test verdict(replace(text, "\"body\":34" => "\"body\":68")) == 1
+    @test verdict(replace(text, "\"name\":9,\"type\":48" => "\"name\":8,\"type\":48")) == 1
+    @test verdict(replace(text, "\"ie\":67" => "\"ie\":66")) == 1
 end
 
 # Index widths of seven to ten digits in compact application records.
@@ -295,21 +296,21 @@ end
 @testset "dense decimal ID and terminator matching" begin
     function endoffset(id, digits, ending)
         bytes = Vector{UInt8}(codeunits(" $digits$ending" * "\0"^64))
-        GC.@preserve bytes K.predictapp(pointer(bytes),2,id)
+        GC.@preserve bytes K.predictapp(pointer(bytes), 2, id)
     end
     for id in (1_000_000, 9_999_999, 10_000_000, 99_999_999)
-        @test endoffset(id,string(id),"}\n") == 4+ndigits(id)
-        @test endoffset(id,string(id+1),"}\n") == 0
-        @test endoffset(id,"0$id","}\n") == 0
-        @test endoffset(id,string(id),"}\r\n") == 0
+        @test endoffset(id, string(id), "}\n") == 4 + ndigits(id)
+        @test endoffset(id, string(id + 1), "}\n") == 0
+        @test endoffset(id, "0$id", "}\n") == 0
+        @test endoffset(id, string(id), "}\r\n") == 0
     end
 end
 
 # Check that both sides of the compact parser's parameter limit keep the last universe.
-function theoremcase(n; duplicate=false)
+function theoremcase(n; duplicate = false)
     x = Export()
     p, h, t = (name!(x, label) for label in ("P", "h", "t"))
-    params = Int[name!(x, "u$i") for i in 1:n]
+    params = Int[name!(x, "u$i") for i = 1:n]
     domain = esort!(x, isempty(params) ? 0 : lparam!(x, last(params)))
     axiom!(x, p, esort!(x, 0))
     prop = econst!(x, p)
@@ -325,7 +326,7 @@ end
             @test verdict(theoremcase(n); style) == 0
         end
         for n in (8, 9)
-            @test verdict(theoremcase(n; duplicate=true); style) == 1
+            @test verdict(theoremcase(n; duplicate = true); style) == 1
         end
     end
 end
@@ -337,8 +338,8 @@ function levelcase(levels)
     un, vn, X, Y = name!(x, "u"), name!(x, "v"), name!(x, "X"), name!(x, "Y")
     u, v = lparam!(x, un), lparam!(x, vn)
     left, right = levels(x, u, v)
-    axiom!(x, X, esort!(x, left); params=[un, vn])
-    def!(x, Y, esort!(x, right), econst!(x, X, [u, v]); params=[un, vn])
+    axiom!(x, X, esort!(x, left); params = [un, vn])
+    def!(x, Y, esort!(x, right), econst!(x, X, [u, v]); params = [un, vn])
     return verdict(x)
 end
 
@@ -363,7 +364,7 @@ end
 # Two axioms whose names are spelled `first` and `second` (name record bodies).
 function twonames(first, second)
     rows = [HEADER, """{"in":1,$first}""", """{"in":2,$second}""", """{"ie":0,"sort":0}"""]
-    for id in 1:2
+    for id = 1:2
         push!(rows, """{"axiom":{"isUnsafe":false,"levelParams":[],"name":$id,"type":0}}""")
     end
     return join(rows, "\n")
@@ -386,9 +387,9 @@ end
     @test verdict(twonames("\"str\":{\"pre\":0,\"str\":\"α\"}", "\"str\":{\"pre\":0,\"str\":\"\\u03b2\"}")) == 0
     # The same child of different parents is a different name.
     rows = [HEADER, """{"in":1,"str":{"pre":0,"str":"A"}}""", """{"in":2,"str":{"pre":0,"str":"B"}}""",
-            """{"in":3,"str":{"pre":1,"str":"x"}}""", """{"in":4,"str":{"pre":2,"str":"x"}}""", """{"ie":0,"sort":0}""",
-            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}""",
-            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":4,"type":0}}"""]
+        """{"in":3,"str":{"pre":1,"str":"x"}}""", """{"in":4,"str":{"pre":2,"str":"x"}}""", """{"ie":0,"sort":0}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":4,"type":0}}"""]
     @test verdict(join(rows, "\n")) == 0
     rows[5] = """{"in":4,"str":{"pre":1,"str":"x"}}"""
     @test occursin("duplicate", message(join(rows, "\n")))
@@ -427,7 +428,7 @@ end
     @test verdict(identifier(typemax(Int))) == 0
     @test verdict(identifier(widen(typemax(Int)) + 1)) == 1
     for i in ("-0", "-42", string(typemin(Int)), string(widen(typemin(Int)) - 1))
-        @test K.readjson(i) == parse(BigInt,i)
+        @test K.readjson(i) == parse(BigInt, i)
     end
     @test isequal(K.readjson("-0.0"), -0.0)
     @test K.readjson("1E+2") === 100.0
@@ -439,50 +440,50 @@ end
 
 @testset "shared declaration type with different universe parameters" begin
     rows = [HEADER]
-    for (i,label) in enumerate(("u","A","B"))
-        push!(rows,fixturejson((;var"in"=i,str=(;pre=0,str=label))))
+    for (i, label) in enumerate(("u", "A", "B"))
+        push!(rows, fixturejson((; var"in" = i, str = (; pre = 0, str = label))))
     end
-    push!(rows,fixturejson((;il=1,param=1)),fixturejson((;ie=0,sort=1)))
-    ax(name,params) = fixturejson((;axiom=(;name,type=0,levelParams=params,isUnsafe=false)))
-    push!(rows,ax(2,[1]))
-    @test verdict(join([rows;ax(3,[1])],"\n")) == 0
-    @test verdict(join([rows;ax(3,Int[])],"\n")) == 1
+    push!(rows, fixturejson((; il = 1, param = 1)), fixturejson((; ie = 0, sort = 1)))
+    ax(name, params) = fixturejson((; axiom = (; name, type = 0, levelParams = params, isUnsafe = false)))
+    push!(rows, ax(2, [1]))
+    @test verdict(join([rows; ax(3, [1])], "\n")) == 0
+    @test verdict(join([rows; ax(3, Int[])], "\n")) == 1
 end
 
 @testset "proof irrelevance for function-valued fields" begin
     # P : Prop, F : (P → P) → Prop, h : ∀ f, F f
     # theorem t (f g : P → P) : F g := h f
     records = Any[]
-    for (i,label) in enumerate(["P","F","h","t"])
-        push!(records,(;var"in"=i,str=(;pre=0,str=label)))
+    for (i, label) in enumerate(["P", "F", "h", "t"])
+        push!(records, (; var"in" = i, str = (; pre = 0, str = label)))
     end
-    add(x) = push!(records,x)
-    c(i,n) = add((;ie=i,var"const"=(;name=n,us=Int[])))
-    bind(i,tag,dom,body) = add(Dict("ie"=>i,tag=>(;binderInfo="default",name=0,type=dom,body)))
-    ax(n,t) = add((;axiom=(;name=n,type=t,levelParams=Int[],isUnsafe=false)))
-    add((;il=1,succ=0))
-    add((;ie=0,sort=0))
-    add((;ie=1,sort=1))
-    ax(1,0)
-    c(2,1)
-    bind(3,"forallE",2,2)
-    bind(4,"forallE",3,0)
-    ax(2,4)
-    c(5,2)
-    add((;ie=6,bvar=0))
-    add((;ie=7,bvar=1))
-    add((;ie=8,app=(;fn=5,arg=6)))
-    bind(9,"forallE",3,8)
-    ax(3,9)
-    c(10,3)
-    add((;ie=11,app=(;fn=10,arg=7)))
-    bind(12,"forallE",3,9)
-    bind(13,"lam",3,11)
-    bind(14,"lam",3,13)
-    add((;thm=(;name=4,type=12,value=14,levelParams=Int[],all=[4])))
-    exporttext() = join([HEADER;fixturejson.(records)],"\n")
+    add(x) = push!(records, x)
+    c(i, n) = add((; ie = i, var"const" = (; name = n, us = Int[])))
+    bind(i, tag, dom, body) = add(Dict("ie" => i, tag => (; binderInfo = "default", name = 0, type = dom, body)))
+    ax(n, t) = add((; axiom = (; name = n, type = t, levelParams = Int[], isUnsafe = false)))
+    add((; il = 1, succ = 0))
+    add((; ie = 0, sort = 0))
+    add((; ie = 1, sort = 1))
+    ax(1, 0)
+    c(2, 1)
+    bind(3, "forallE", 2, 2)
+    bind(4, "forallE", 3, 0)
+    ax(2, 4)
+    c(5, 2)
+    add((; ie = 6, bvar = 0))
+    add((; ie = 7, bvar = 1))
+    add((; ie = 8, app = (; fn = 5, arg = 6)))
+    bind(9, "forallE", 3, 8)
+    ax(3, 9)
+    c(10, 3)
+    add((; ie = 11, app = (; fn = 10, arg = 7)))
+    bind(12, "forallE", 3, 9)
+    bind(13, "lam", 3, 11)
+    bind(14, "lam", 3, 13)
+    add((; thm = (; name = 4, type = 12, value = 14, levelParams = Int[], all = [4])))
+    exporttext() = join([HEADER; fixturejson.(records)], "\n")
     @test verdict(exporttext()) == 0
-    records[8] = (;axiom=(;name=1,type=1,levelParams=Int[],isUnsafe=false))
+    records[8] = (; axiom = (; name = 1, type = 1, levelParams = Int[], isUnsafe = false))
     @test verdict(exporttext()) == 1
 end
 
@@ -492,22 +493,22 @@ end
     function nested(bad)
         n = 4096
         rows = Any[]
-        for (i,label) in enumerate(("P","f","example"))
-            push!(rows,(;var"in"=i,str=(;pre=0,str=label)))
+        for (i, label) in enumerate(("P", "f", "example"))
+            push!(rows, (; var"in" = i, str = (; pre = 0, str = label)))
         end
-        binder(dom,body) = (;binderInfo="default",name=0,type=dom,body)
-        ax(name,type) = (;axiom=(;name,type,levelParams=Int[],isUnsafe=false))
-        push!(rows,(;ie=0,sort=0),ax(1,0),(;ie=1,var"const"=(;name=1,us=Int[])),
-              (;ie=2,forallE=binder(1,1)),(;ie=3,forallE=binder(2,1)),ax(2,3),
-              (;ie=4,var"const"=(;name=2,us=Int[])),(;ie=5,bvar=n-1))
+        binder(dom, body) = (; binderInfo = "default", name = 0, type = dom, body)
+        ax(name, type) = (; axiom = (; name, type, levelParams = Int[], isUnsafe = false))
+        push!(rows, (; ie = 0, sort = 0), ax(1, 0), (; ie = 1, var"const" = (; name = 1, us = Int[])),
+            (; ie = 2, forallE = binder(1, 1)), (; ie = 3, forallE = binder(2, 1)), ax(2, 3),
+            (; ie = 4, var"const" = (; name = 2, us = Int[])), (; ie = 5, bvar = n - 1))
         body = bad ? 0 : 5
-        for i in 1:n
-            lam = 4+2i
-            push!(rows,(;ie=lam,lam=binder(1,body)),(;ie=lam+1,app=(;fn=4,arg=lam)))
-            body = lam+1
+        for i = 1:n
+            lam = 4 + 2i
+            push!(rows, (; ie = lam, lam = binder(1, body)), (; ie = lam + 1, app = (; fn = 4, arg = lam)))
+            body = lam + 1
         end
-        push!(rows,(;thm=(;name=3,type=1,value=body,levelParams=Int[],all=[3])))
-        join([HEADER;fixturejson.(rows)],"\n")
+        push!(rows, (; thm = (; name = 3, type = 1, value = body, levelParams = Int[], all = [3])))
+        join([HEADER; fixturejson.(rows)], "\n")
     end
     @test verdict(nested(false)) == 0
     @test verdict(nested(true)) == 1
@@ -517,32 +518,32 @@ end
     # P : Prop, f : P → P, h : P. Build f (f (... h)) with 8000 nodes.
     function chainprefix()
         rows = String[HEADER]
-        for (i,s) in enumerate(("P","f","h","result"))
-            push!(rows, fixturejson((;var"in"=i,str=(;pre=0,str=s))))
+        for (i, s) in enumerate(("P", "f", "h", "result"))
+            push!(rows, fixturejson((; var"in" = i, str = (; pre = 0, str = s))))
         end
-        add(row) = push!(rows,fixturejson(row))
-        axiom(name,type) = add((;axiom=(;name,type,levelParams=Int[],isUnsafe=false)))
-        constant(ie,name) = add((;ie,var"const"=(;name,us=Int[])))
-        add((;ie=0,sort=0))
-        axiom(1,0)
-        constant(1,1)
-        add((;ie=2,forallE=(;binderInfo="default",name=0,type=1,body=1)))
-        axiom(2,2)
-        constant(3,2)
-        axiom(3,1)
-        constant(4,3)
+        add(row) = push!(rows, fixturejson(row))
+        axiom(name, type) = add((; axiom = (; name, type, levelParams = Int[], isUnsafe = false)))
+        constant(ie, name) = add((; ie, var"const" = (; name, us = Int[])))
+        add((; ie = 0, sort = 0))
+        axiom(1, 0)
+        constant(1, 1)
+        add((; ie = 2, forallE = (; binderInfo = "default", name = 0, type = 1, body = 1)))
+        axiom(2, 2)
+        constant(3, 2)
+        axiom(3, 1)
+        constant(4, 3)
         return rows
     end
     function chain(leaf)
         rows = chainprefix()
-        add(row) = push!(rows,fixturejson(row))
+        add(row) = push!(rows, fixturejson(row))
         arg = leaf
-        for ie in 5:8004
-            add((;ie,app=(;fn=3,arg)))
+        for ie = 5:8004
+            add((; ie, app = (; fn = 3, arg)))
             arg = ie
         end
-        add((;thm=(;name=4,type=1,value=arg,levelParams=Int[],all=[4])))
-        join(rows,"\n")
+        add((; thm = (; name = 4, type = 1, value = arg, levelParams = Int[], all = [4])))
+        join(rows, "\n")
     end
     @test verdict(chain(4)) == 0
     @test verdict(chain(1)) == 1
@@ -552,18 +553,18 @@ end
 # Even an argument erased from the codomain must be in scope and have the right type.
 function checkdeepbound(index)
     x = Export()
-    p, q, f, h = (name!(x,label) for label in ("P","Q","f","h"))
-    prop = esort!(x,0)
-    axiom!(x,p,prop)
-    axiom!(x,q,prop)
-    pc, qc = econst!(x,p), econst!(x,q)
-    axiom!(x,f,epi!(x,pc,pc))
-    ty, value = pc, eapp!(x,econst!(x,f),ebvar!(x,index))
-    for depth in 1:70
+    p, q, f, h = (name!(x, label) for label in ("P", "Q", "f", "h"))
+    prop = esort!(x, 0)
+    axiom!(x, p, prop)
+    axiom!(x, q, prop)
+    pc, qc = econst!(x, p), econst!(x, q)
+    axiom!(x, f, epi!(x, pc, pc))
+    ty, value = pc, eapp!(x, econst!(x, f), ebvar!(x, index))
+    for depth = 1:70
         dom = depth == 70 ? pc : qc
-        ty, value = epi!(x,dom,ty), elam!(x,dom,value)
+        ty, value = epi!(x, dom, ty), elam!(x, dom, value)
     end
-    thm!(x,h,ty,value)
+    thm!(x, h, ty, value)
     verdict(x)
 end
 
@@ -576,9 +577,9 @@ end
 # Names of the checked Init declarations in `nat-add-ble.ndjson`.
 function natnames(lines)
     rows = lines[2:end]
-    return (; nat=nameid(rows, "Nat"), zero=nameid(rows, "Nat", "zero"), succ=nameid(rows, "Nat", "succ"),
-            add=nameid(rows, "Nat", "add"), ble=nameid(rows, "Nat", "ble"), bool=nameid(rows, "Bool"),
-            btrue=nameid(rows, "Bool", "true"), bfalse=nameid(rows, "Bool", "false"))
+    return (; nat = nameid(rows, "Nat"), zero = nameid(rows, "Nat", "zero"), succ = nameid(rows, "Nat", "succ"),
+        add = nameid(rows, "Nat", "add"), ble = nameid(rows, "Nat", "ble"), bool = nameid(rows, "Bool"),
+        btrue = nameid(rows, "Bool", "true"), bfalse = nameid(rows, "Bool", "false"))
 end
 
 # Replace the definition of declaration `id` by one built from `build(export)`,
@@ -591,7 +592,7 @@ function replacedef(lines, id, build)
     return [lines[1:i-1]; rendered; fixturejson(row); lines[i+1:end]]
 end
 function fakedef(y, id, type, value)
-    return (; def=(; all=[id], hints="abbrev", levelParams=Int[], name=id, safety="safe", type, value))
+    return (; def = (; all = [id], hints = "abbrev", levelParams = Int[], name = id, safety = "safe", type, value))
 end
 
 const NATLINES = fixturelines("nat-add-ble.ndjson")
@@ -619,14 +620,14 @@ boolean(b) = (x, i) -> econst!(x, b ? i.btrue : i.bfalse)
 # An export extending `lines` with `P : D → Prop`, `h : P left` and
 # `thm t : P right := h`, where D is Nat or Bool. It also provides the Nat
 # constants x and y. `setup(export, names)` may add more declarations.
-function conversion(lines, domain, left, right; setup=(x, i) -> (;))
+function conversion(lines, domain, left, right; setup = (x, i) -> (;))
     x = Export(lines)
-    names = merge(natnames(lines), (; ))
+    names = merge(natnames(lines), (;))
     nat = econst!(x, names.nat)
     vx, vy = name!(x, "x"), name!(x, "y")
     axiom!(x, vx, nat)
     axiom!(x, vy, nat)
-    ids = merge(names, (; x=econst!(x, vx), y=econst!(x, vy)))
+    ids = merge(names, (; x = econst!(x, vx), y = econst!(x, vy)))
     ids = merge(ids, setup(x, ids))
     P, h, t = name!(x, "P"), name!(x, "h"), name!(x, "t")
     dom = domain == :nat ? nat : econst!(x, names.bool)
@@ -636,7 +637,7 @@ function conversion(lines, domain, left, right; setup=(x, i) -> (;))
     thm!(x, t, eapp!(x, Pc, right(x, ids)), econst!(x, h))
     return x
 end
-equal(lines, a, b; domain=:nat, kw...) = verdict(conversion(lines, domain, a, b; kw...))
+equal(lines, a, b; domain = :nat, kw...) = verdict(conversion(lines, domain, a, b; kw...))
 
 @testset "natural-number arithmetic" begin
     @test verdict(exporttext(Export(NATLINES))) == 0
@@ -656,17 +657,17 @@ equal(lines, a, b; domain=:nat, kw...) = verdict(conversion(lines, domain, a, b;
     @test eq(natlit(big(2)^65 - 2), plus(natlit(word), natlit(word))) == 0
     @test eq(natlit(big(2)^128), plus(natlit(big(2)^127), natlit(big(2)^127))) == 0
     @test eq(natlit(word), plus(natlit(word - 1), natlit(1))) == 0
-    @test eq(boolean(false), leq(natlit(big(2)^64), natlit(word)); domain=:bool) == 0
-    @test eq(boolean(true), leq(natlit(word), natlit(big(2)^64)); domain=:bool) == 0
-    @test eq(boolean(true), leq(natlit(big(2)^64), natlit(word)); domain=:bool) == 1
+    @test eq(boolean(false), leq(natlit(big(2)^64), natlit(word)); domain = :bool) == 0
+    @test eq(boolean(true), leq(natlit(word), natlit(big(2)^64)); domain = :bool) == 0
+    @test eq(boolean(true), leq(natlit(big(2)^64), natlit(word)); domain = :bool) == 1
     # Comparisons.
-    @test eq(boolean(true), leq(natlit(3), natlit(100)); domain=:bool) == 0
-    @test eq(boolean(false), leq(natlit(100), natlit(3)); domain=:bool) == 0
-    @test eq(boolean(true), leq(natlit(100), natlit(3)); domain=:bool) == 1
-    @test eq(boolean(true), leq(natlit(3), natlit(3)); domain=:bool) == 0
+    @test eq(boolean(true), leq(natlit(3), natlit(100)); domain = :bool) == 0
+    @test eq(boolean(false), leq(natlit(100), natlit(3)); domain = :bool) == 0
+    @test eq(boolean(true), leq(natlit(100), natlit(3)); domain = :bool) == 1
+    @test eq(boolean(true), leq(natlit(3), natlit(3)); domain = :bool) == 0
     # A deep closed sum is evaluated without recursion limits.
-    function chain(n, start=natlit(1))
-        (x, i) -> foldl((acc, _) -> eapp!(x, econst!(x, i.add), acc, enat!(x, 1)), 1:n; init=start(x, i))
+    function chain(n, start = natlit(1))
+        (x, i) -> foldl((acc, _) -> eapp!(x, econst!(x, i.add), acc, enat!(x, 1)), 1:n; init = start(x, i))
     end
     @test eq(natlit(2049), chain(2048)) == 0
     @test eq(natlit(2050), chain(2048)) == 1
@@ -688,15 +689,15 @@ end
     # Successors cancel in comparisons against literals.
     big32 = natlit(2^32)
     cancelled(k) = leq(natlit(2^32 - k), x)
-    @test eq(leq(big32, plus(x, natlit(2048))), cancelled(2048); domain=:bool) == 0
-    @test eq(leq(plus(x, natlit(2048)), natlit(2048)), leq(x, natlit(0)); domain=:bool) == 0
-    @test eq(leq(plus(x, natlit(2048)), natlit(2048)), leq(x, natlit(1)); domain=:bool) == 1
-    @test eq(leq(natlit(10), plus(x, natlit(20))), boolean(true); domain=:bool) == 0
-    @test eq(leq(natlit(10), plus(x, natlit(20))), boolean(false); domain=:bool) == 1
+    @test eq(leq(big32, plus(x, natlit(2048))), cancelled(2048); domain = :bool) == 0
+    @test eq(leq(plus(x, natlit(2048)), natlit(2048)), leq(x, natlit(0)); domain = :bool) == 0
+    @test eq(leq(plus(x, natlit(2048)), natlit(2048)), leq(x, natlit(1)); domain = :bool) == 1
+    @test eq(leq(natlit(10), plus(x, natlit(20))), boolean(true); domain = :bool) == 0
+    @test eq(leq(natlit(10), plus(x, natlit(20))), boolean(false); domain = :bool) == 1
     # Forward and backward comparison order is kept.
-    @test eq(leq(plus(x, natlit(5)), natlit(4096)), leq(x, natlit(4091)); domain=:bool) == 0
-    @test eq(leq(natlit(4096), plus(x, natlit(5))), leq(natlit(4091), x); domain=:bool) == 0
-    @test eq(leq(natlit(4096), plus(x, natlit(5))), leq(x, natlit(4091)); domain=:bool) == 1
+    @test eq(leq(plus(x, natlit(5)), natlit(4096)), leq(x, natlit(4091)); domain = :bool) == 0
+    @test eq(leq(natlit(4096), plus(x, natlit(5))), leq(natlit(4091), x); domain = :bool) == 0
+    @test eq(leq(natlit(4096), plus(x, natlit(5))), leq(x, natlit(4091)); domain = :bool) == 1
 end
 
 @testset "primitive arithmetic needs the checked definition" begin
@@ -707,12 +708,12 @@ end
     @test equal(FAKEADD, symbol(:x), plus(symbol(:x), symbol(:y))) == 0
     @test equal(FAKEADD, natlit(0), plus(natlit(0), natlit(5))) == 0
     @test equal(FAKEADD, natlit(5), plus(natlit(0), natlit(5))) == 1
-    @test equal(FAKEBLE, boolean(true), leq(natlit(5), natlit(3)); domain=:bool) == 0
-    @test equal(FAKEBLE, boolean(false), leq(natlit(5), natlit(3)); domain=:bool) == 1
-    @test equal(FAKEBLE, boolean(true), leq(symbol(:x), symbol(:y)); domain=:bool) == 0
-    @test equal(NATLINES, boolean(false), leq(natlit(5), natlit(3)); domain=:bool) == 0
+    @test equal(FAKEBLE, boolean(true), leq(natlit(5), natlit(3)); domain = :bool) == 0
+    @test equal(FAKEBLE, boolean(false), leq(natlit(5), natlit(3)); domain = :bool) == 1
+    @test equal(FAKEBLE, boolean(true), leq(symbol(:x), symbol(:y)); domain = :bool) == 0
+    @test equal(NATLINES, boolean(false), leq(natlit(5), natlit(3)); domain = :bool) == 0
     # Deep chains through the same definitions.
-    chain(n) = (x, i) -> foldl((acc, _) -> eapp!(x, econst!(x, i.add), acc, enat!(x, 1)), 1:n; init=enat!(x, 1))
+    chain(n) = (x, i) -> foldl((acc, _) -> eapp!(x, econst!(x, i.add), acc, enat!(x, 1)), 1:n; init = enat!(x, 1))
     @test equal(FAKEADD, natlit(1), chain(300)) == 0
     @test equal(FAKEADD, natlit(301), chain(300)) == 1
 end
@@ -723,10 +724,10 @@ function selecting(n, k)
     (x, i) -> begin
         body = ebvar!(x, k)
         nat = econst!(x, i.nat)
-        for _ in 1:n
+        for _ = 1:n
             body = elam!(x, nat, body)
         end
-        foldl((f, a) -> eapp!(x, f, enat!(x, a)), 1:n; init=body)
+        foldl((f, a) -> eapp!(x, f, enat!(x, a)), 1:n; init = body)
     end
 end
 
@@ -742,11 +743,11 @@ end
 function wide(n, position, other)
     setup(x, i) = begin
         nat, g = i.nat, name!(x, "g")
-        type = foldl((body, _) -> epi!(x, econst!(x, nat), body), 1:n; init=econst!(x, nat))
+        type = foldl((body, _) -> epi!(x, econst!(x, nat), body), 1:n; init = econst!(x, nat))
         axiom!(x, g, type)
-        (; g=econst!(x, g))
+        (; g = econst!(x, g))
     end
-    spine(skip) = (x, i) -> foldl((f, a) -> eapp!(x, f, enat!(x, a == skip ? other : a)), 1:n; init=i.g)
+    spine(skip) = (x, i) -> foldl((f, a) -> eapp!(x, f, enat!(x, a == skip ? other : a)), 1:n; init = i.g)
     return equal(NATLINES, spine(0), spine(position); setup)
 end
 
@@ -806,7 +807,7 @@ function substitutioncase(wrong)
     # W.{u} : Sort (u+1) := (Sort u -> Sort u)
     wtype = esort!(x, lsucc!(x, lu))
     wbody = epi!(x, su, su)
-    def!(x, W, wtype, wbody; params=[u])
+    def!(x, W, wtype, wbody; params = [u])
     # A W instance occurs as both a domain and the type of an identity.
     w0, w1 = econst!(x, W, [0]), econst!(x, W, [one])
     def!(x, a, w0, elam!(x, s0, ebvar!(x, 0)))
@@ -879,7 +880,7 @@ end
     thm!(x, a, Pc, econst!(x, p))
     thm!(x, b, Pc, econst!(x, a))
     good = exporttext(x)
-    bad = replace(good, "\"value\":$(x.exprs-1)" => "\"value\":$Pc"; count=1)
+    bad = replace(good, "\"value\":$(x.exprs-1)" => "\"value\":$Pc"; count = 1)
     @test good != bad
     @test verdict(good) == 0
     @test verdict(bad) == 1
@@ -895,7 +896,8 @@ end
         truncate(io, 0)
         write(io, bad)
         flush(io)
-        script = "using Lean; try Lean.check(ARGS[1]; jobs=2); exit(3); " *
+        script =
+            "using Lean; try Lean.check(ARGS[1]; jobs=2); exit(3); " *
             "catch e; exit(e isa Lean.Verdict ? e.code-1 : 4); end"
         cmd = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $script $path`
         @test success(cmd)
@@ -956,9 +958,9 @@ end
 # These compact exports encode past soundness failures. Fixtures are not part of the explicit precompile workload.
 @testset "proofs, projections, recursors and cache contexts" begin
     good = ("104_proofIrrelevance", "106_proofIrrelevanceWhnf", "107_proofIrrelevanceUnderBinder",
-            "098_projRed", "discarded-argument-match")
+        "098_projRed", "discarded-argument-match")
     bad = ("105_proofIrrelevanceBad", "056_reduceCtorType.mk", "proj-of-param-prop",
-           "eta-ctor-alias", "rec-rule-wrong-arg", "open-term-cache-context")
+        "eta-ctor-alias", "rec-rule-wrong-arg", "open-term-cache-context")
     for name in good
         @test verdict(read(joinpath(@__DIR__, "fixtures", "regression-$name.ndjson"), String)) == 0
     end
@@ -976,7 +978,7 @@ function integercase(op, a, b, expected)
     x = Export(lines)
     int = econst!(x, nameid(names, "Int"))
     ctor(n) = eapp!(x, econst!(x, nameid(names, "Int", n < 0 ? "negSucc" : "ofNat")),
-        enat!(x, n < 0 ? -n-1 : n))
+        enat!(x, n < 0 ? -n - 1 : n))
     fn = econst!(x, nameid(names, "Int", op))
     result = op == "neg" ? eapp!(x, fn, ctor(a)) : eapp!(x, fn, ctor(a), ctor(b))
     P, h, t = name!(x, "integerTestP"), name!(x, "integerTestH"), name!(x, "integerTestT")
@@ -997,7 +999,7 @@ end
 end
 
 # Compare pairs, or fields projected from pairs, in a dependent proposition.
-function pairexport(left, right; projected=false)
+function pairexport(left, right; projected = false)
     lines = fixturelines("mutual-tree.ndjson")
     names = lines[2:end]
     x = Export(lines)
@@ -1014,19 +1016,19 @@ function pairexport(left, right; projected=false)
     thm!(x, t, eapp!(x, pc, select(right)), econst!(x, h))
     return x
 end
-paircase(left, right; projected=false) = verdict(pairexport(left, right; projected))
+paircase(left, right; projected = false) = verdict(pairexport(left, right; projected))
 
 @testset "constructor data fields and projections" begin
     @test paircase((4, 9), (4, 9)) == 0
     @test paircase((4, 9), (5, 9)) == 1
     @test paircase((4, 9), (4, 8)) == 1
-    @test paircase((4, 9), (4, 8); projected=true) == 0
-    @test paircase((4, 9), (5, 9); projected=true) == 1
+    @test paircase((4, 9), (4, 8); projected = true) == 0
+    @test paircase((4, 9), (5, 9); projected = true) == 1
 end
 
 @testset "projection through a reducible constructor telescope" begin
     e = K.ExportEnv()
-    K.enterparams!(e,K.NOLEVELS)
+    K.enterparams!(e, K.NOLEVELS)
     e.fuel = 10000
     node(n) = (K.addnode!(e, length(e.nodes), n); Int32(length(e.nodes)))
     prop = node(K.Node(K.SortTerm, K.ZERO))
@@ -1041,7 +1043,7 @@ end
     e.declarations[box] = K.Declaration(e.paramsid, type, 0)
     e.declarations[alias] = K.Declaration(e.paramsid, type, ty, 1)
     e.declarations[ctor] = K.Declaration(e.paramsid, refalias, 0)
-    e.structures[box] = K.StructInfo(ctor, 0, 2, false, false)
+    e.structures[box] = K.StructInfo(ctor, 0, 2, false, false, false)
     family = K.mkconst(e, box, Int32[])
     major = K.mkvar(e, 0, family)
     @test K.issort(e, K.projtype(e, box, Int32(0), major))
@@ -1058,7 +1060,7 @@ end
 
 @testset "projection past data and deep binders" begin
     e = K.ExportEnv()
-    K.enterparams!(e,K.NOLEVELS)
+    K.enterparams!(e, K.NOLEVELS)
     e.fuel = 100000
     node(n) = (K.addnode!(e, length(e.nodes), n); Int32(length(e.nodes)))
     prop = node(K.Node(K.SortTerm, K.ZERO))
@@ -1069,21 +1071,21 @@ end
     box, ctor = Int32[2, 3]
     family = node(K.Node(K.ConstTerm, box, 1))
     deep = bound(66)
-    for _ in 1:65
+    for _ = 1:65
         deep = pi(prop, deep)
     end
     # The proof field reads P but not the preceding data field X.
     body = pi(deep, node(K.Node(K.App, family, bound(2))))
     e.declarations[box] = K.Declaration(e.paramsid, pi(prop, prop), 0)
     e.declarations[ctor] = K.Declaration(e.paramsid, pi(prop, pi(type, body)), 0)
-    e.structures[box] = K.StructInfo(ctor, 1, 2, false, false)
+    e.structures[box] = K.StructInfo(ctor, 1, 2, false, false, false)
     param = K.mkvar(e, 0, K.mksort(e, K.ZERO))
     ty = K.applyval(e, K.mkconst(e, box, K.NOLEVELS), param)
     field = K.projtype(e, box, Int32(1), K.mkvar(e, 1, ty))
     @test K.isbinder(e, field) && K.valuesort(e, field) == K.ZERO
     # A proof field that actually depends on X may not be projected past it.
     e = K.ExportEnv()
-    K.enterparams!(e,K.NOLEVELS)
+    K.enterparams!(e, K.NOLEVELS)
     e.fuel = 100000
     prop = node(K.Node(K.SortTerm, K.ZERO))
     type = node(K.Node(K.SortTerm, K.universe!(e.universes, K.LSucc, K.ZERO)))
@@ -1093,7 +1095,7 @@ end
     body = pi(dependent, node(K.Node(K.App, family, bound(2))))
     e.declarations[box] = K.Declaration(e.paramsid, pi(predicate, prop), 0)
     e.declarations[ctor] = K.Declaration(e.paramsid, pi(predicate, pi(type, body)), 0)
-    e.structures[box] = K.StructInfo(ctor, 1, 2, false, false)
+    e.structures[box] = K.StructInfo(ctor, 1, 2, false, false, false)
     predty = K.evaluate(e, predicate, K.EMPTY, K.IDSUB)
     ty = K.applyval(e, K.mkconst(e, box, K.NOLEVELS), K.mkvar(e, 0, predty))
     @test_throws K.Verdict K.projtype(e, box, Int32(1), K.mkvar(e, 1, ty))
@@ -1101,7 +1103,7 @@ end
 
 @testset "failed argument probes do not taint conversion" begin
     e = K.ExportEnv()
-    K.enterparams!(e,K.NOLEVELS)
+    K.enterparams!(e, K.NOLEVELS)
     e.fuel = 10000
     node(n) = (K.addnode!(e, length(e.nodes), n); Int32(length(e.nodes)))
     prop = node(K.Node(K.SortTerm, K.ZERO))
@@ -1126,11 +1128,11 @@ end
 # A proof argument is skipped for its type alone, so every argument its domain reads must be compared too.
 function skipenv()
     e = K.ExportEnv()
-    K.enterparams!(e,K.NOLEVELS)
+    K.enterparams!(e, K.NOLEVELS)
     e.fuel = 10000
     return e
 end
-function addnode!(e, tag, a, b=0)
+function addnode!(e, tag, a, b = 0)
     K.addnode!(e, length(e.nodes), K.Node(tag, a, b))
     return Int32(length(e.nodes))
 end
@@ -1174,7 +1176,7 @@ end
     body = addnode!(e, K.Lam, type, addnode!(e, K.Lam, witness, inner))
     e.declarations[Int32(2)] = K.Declaration(e.paramsid, ty, body, 1)
     c = K.mkconst(e, Int32(2), Int32[])
-    args = [K.mkvar(e, i, K.mksort(e, K.ZERO)) for i in 0:2]
+    args = [K.mkvar(e, i, K.mksort(e, K.ZERO)) for i = 0:2]
     @test K.irrelevantargs(e, applyall(e, c, args...)) == 0b011
 end
 
@@ -1196,57 +1198,57 @@ end
 
 @testset "canonical leaf values after memo growth and reset" begin
     e = K.ExportEnv()
-    numbers = UInt64[0,1,UInt64(1) << 32,typemax(UInt64),typemax(UInt64)-1]
-    values = K.mknat.(Ref(e),numbers)
-    for i in UInt64(2):UInt64(600)
-        K.mknat(e,i)
+    numbers = UInt64[0, 1, UInt64(1)<<32, typemax(UInt64), typemax(UInt64)-1]
+    values = K.mknat.(Ref(e), numbers)
+    for i = UInt64(2):UInt64(600)
+        K.mknat(e, i)
     end
-    @test all(K.mknat(e,numbers[i]) == values[i] && K.natval(e,values[i]) == numbers[i] for i in eachindex(numbers))
-    consts = [K.mkconst(e,Int32(i),Int32(mod(i,31)+1)) for i in 1:8200]
-    @test all(K.mkconst(e,Int32(i),Int32(mod(i,31)+1)) == consts[i] for i in 1:8200)
-    @test K.mkconst(e,Int32(33),Int32(1)) != K.mkconst(e,Int32(33),Int32(2))
+    @test all(K.mknat(e, numbers[i]) == values[i] && K.natval(e, values[i]) == numbers[i] for i in eachindex(numbers))
+    consts = [K.mkconst(e, Int32(i), Int32(mod(i, 31) + 1)) for i = 1:8200]
+    @test all(K.mkconst(e, Int32(i), Int32(mod(i, 31) + 1)) == consts[i] for i = 1:8200)
+    @test K.mkconst(e, Int32(33), Int32(1)) != K.mkconst(e, Int32(33), Int32(2))
     K.withscratch(e) do scratch
-        @test K.natval(scratch,K.mknat(scratch,UInt64(0))) == 0
-        @test K.constlevels(scratch,K.mkconst(scratch,Int32(33),Int32(2))) == 2
+        @test K.natval(scratch, K.mknat(scratch, UInt64(0))) == 0
+        @test K.constlevels(scratch, K.mkconst(scratch, Int32(33), Int32(2))) == 2
     end
-    @test K.mknat(e,UInt64(0)) == values[1]
+    @test K.mknat(e, UInt64(0)) == values[1]
     K.resetvalues!(e)
-    @test K.natval(e,K.mknat(e,UInt64(0))) == 0
+    @test K.natval(e, K.mknat(e, UInt64(0))) == 0
 end
 
 # Recreate the same environment ordinals with different local value ordinals.
-function deepcontext(e, shifted=false)
-    ty = K.mksort(e,K.ZERO)
-    shifted && K.mkvar(e,0,ty)
-    locals = [K.mkvar(e,i,ty) for i in 1:90]
+function deepcontext(e, shifted = false)
+    ty = K.mksort(e, K.ZERO)
+    shifted && K.mkvar(e, 0, ty)
+    locals = [K.mkvar(e, i, ty) for i = 1:90]
     scope = K.EMPTY
     for value in locals
-        scope = K.pushenv(e,scope,value)
+        scope = K.pushenv(e, scope, value)
     end
-    scope,locals
+    scope, locals
 end
 
 @testset "deep environment lookup across scratch and resets" begin
     e = K.ExportEnv()
     env, locals = deepcontext(e)
-    for i in (0,15,16,17,41,42,63,89)
-        @test K.envget(e,env,i) == locals[end-i]
+    for i in (0, 15, 16, 17, 41, 42, 63, 89)
+        @test K.envget(e, env, i) == locals[end-i]
     end
-    for i in (-1,90,typemax(Int64),big(2)^64,UInt128(1) << 64)
-        @test_throws K.Verdict K.envget(e,env,i)
+    for i in (-1, 90, typemax(Int64), big(2)^64, UInt128(1) << 64)
+        @test_throws K.Verdict K.envget(e, env, i)
     end
     K.withscratch(e) do scratch
-        inner, values = deepcontext(scratch,true)
-        @test K.envget(scratch,inner,42) == values[end-42]
+        inner, values = deepcontext(scratch, true)
+        @test K.envget(scratch, inner, 42) == values[end-42]
     end
-    @test K.envget(e,env,42) == locals[end-42]
+    @test K.envget(e, env, 42) == locals[end-42]
     e.store.lookup_epoch = typemax(UInt32)
     K.resetvalues!(e)
-    env, locals = deepcontext(e,true)
-    @test K.envget(e,env,42) == locals[end-42]
+    env, locals = deepcontext(e, true)
+    @test K.envget(e, env, 42) == locals[end-42]
     K.resetvalues!(e)
     env, locals = deepcontext(e)
-    @test K.envget(e,env,42) == locals[end-42]
+    @test K.envget(e, env, 42) == locals[end-42]
 end
 
 # Lean 4.36.0: leanexport IrrelevantArgs -- Kirr Firr Girr mkBoxed keepTrue applyTo twice
@@ -1264,7 +1266,7 @@ function irrelevantverdict(build)
 end
 const1(x, names, parts...) = econst!(x, nameid(names, parts...))
 # A constant standing for a proof of `a = b` over Nat.
-function proofof!(x, names, label, a, b=a)
+function proofof!(x, names, label, a, b = a)
     one = lsucc!(x, 0)
     eq = eapp!(x, econst!(x, nameid(names, "Eq"), [one]), const1(x, names, "Nat"), enat!(x, a), enat!(x, b))
     id = name!(x, label)
@@ -1281,11 +1283,12 @@ end
     firr(n, q) = (x, names) -> eapp!(x, const1(x, names, "Firr"), enat!(x, n), proofof!(x, names, q, n))
     @test irrelevantverdict(build(firr(1, "irrelevantQ1"), firr(1, "irrelevantQ2"))) == 0
     @test irrelevantverdict(build(firr(1, "irrelevantQ1"), firr(2, "irrelevantQ2"))) == 1
-    girr(h, n) = (x, names) -> begin
-        proof = name!(x, h)
-        axiom!(x, proof, const1(x, names, "True"))
-        eapp!(x, const1(x, names, "Girr"), const1(x, names, "True"), econst!(x, proof), enat!(x, n))
-    end
+    girr(h, n) =
+        (x, names) -> begin
+            proof = name!(x, h)
+            axiom!(x, proof, const1(x, names, "True"))
+            eapp!(x, const1(x, names, "Girr"), const1(x, names, "True"), econst!(x, proof), enat!(x, n))
+        end
     @test irrelevantverdict(build(girr("irrelevantH1", 7), girr("irrelevantH2", 7))) == 0
     @test irrelevantverdict(build(girr("irrelevantH1", 7), girr("irrelevantH2", 8))) == 1
 end

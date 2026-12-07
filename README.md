@@ -85,7 +85,7 @@ succeeded.
 
 | Checker | Retired user-space instructions |
 | --- | ---: |
-| Lean.jl | 308,282,386,367 |
+| Lean.jl | 309,879,360,318 |
 | nano-lean | 338,394,434,737 |
 
 ## Development
@@ -98,6 +98,14 @@ julia --project=. bench/profile.jl declarations Std.ndjson
 
 The standalone style checker reports 20–16–120 violations with file and line
 numbers. `Pkg.test()` runs the same check.
+
+Format Julia sources with the development-only JuliaFormatter environment.
+Add `--check` to check formatting without writing files.
+
+```sh
+julia --project=tools/formatter -e 'using Pkg; Pkg.instantiate()'
+julia --project=tools/formatter tools/formatter/format.jl
+```
 
 Parallel verification is available for development. Each worker checks
 declaration types and transparent definitions, and the workers divide the

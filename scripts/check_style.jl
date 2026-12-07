@@ -39,7 +39,7 @@ function meaningful_lines(source, starts)
 end
 
 function check_physical_lines!(violations, source, path)
-    for (line, text) in enumerate(split(source, '\n'; keepempty=true))
+    for (line, text) in enumerate(split(source, '\n'; keepempty = true))
         width = length(text) + 3 * count(==('\t'), text) - endswith(text, "\r")
         width > 120 && push!(violations, Violation(path, line, :width, "line has $width characters (maximum 120)"))
         indent = 0
@@ -53,7 +53,7 @@ end
 function check_definition!(violations, node, start, starts, counts, path)
     firstline = lineat(starts, start)
     lastline = lineat(starts, last(JuliaSyntax.byte_range(node)))
-    count = counts[lastline] - (firstline == 1 ? 0 : counts[firstline - 1])
+    count = counts[lastline] - (firstline == 1 ? 0 : counts[firstline-1])
     count > 20 && push!(violations, Violation(path, firstline, :length,
         "definition has $count meaningful lines (maximum 20)"))
 end
@@ -101,7 +101,7 @@ function collect_files!(files, path)
     if isfile(path) && !islink(path)
         endswith(path, ".jl") && push!(files, path)
     elseif isdir(path) && !islink(path)
-        for entry in readdir(path; join=true)
+        for entry in readdir(path; join = true)
             startswith(basename(entry), ".") || collect_files!(files, entry)
         end
     end
@@ -118,7 +118,7 @@ end
 
 function check_repository(root::AbstractString)
     files = String[]
-    for entry in readdir(root; join=true)
+    for entry in readdir(root; join = true)
         if isfile(entry) && !islink(entry) && endswith(entry, ".jl")
             push!(files, entry)
         elseif basename(entry) in ("src", "bin", "bench", "test", "scripts")

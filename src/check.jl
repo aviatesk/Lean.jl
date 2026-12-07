@@ -1,4 +1,5 @@
-function checkgroup!(env, kind, data, checkbody=true)
+function checkgroup!(env, kind, data, checkbody = true)
+    unsafedecl(kind, data) && return deferunsafe!(env, data)
     checkdecl!(env, kind, data, checkbody)
     matchprimitive!(env, kind, data)
 end
@@ -25,7 +26,7 @@ File inputs can use parallel verification with `jobs` up to
 """
 check(io::IO) = onlargestack(() -> checkstream(io))
 
-function check(path::AbstractString; jobs::Integer=1)
+function check(path::AbstractString; jobs::Integer = 1)
     1 <= jobs <= Threads.nthreads() ||
         throw(ArgumentError("jobs must be between 1 and $(Threads.nthreads())"))
     return jobs == 1 ? open(check, path) : checkparallel(path, jobs)

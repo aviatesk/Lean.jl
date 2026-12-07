@@ -35,7 +35,7 @@ const HASH_SEED = 0xc2b2ae3d27d4eb4f
     unsafe_load(Ptr{UInt64}(ptr)) & ((UInt64(1) << (8n)) - 1)
 @inline function tailword(ptr::Ptr{UInt8}, n::Int, ::Val{true})::UInt64
     w = UInt64(0)
-    for j in 0:n-1
+    for j = 0:n-1
         w |= UInt64(unsafe_load(ptr + j)) << (8j)
     end
     w
@@ -71,7 +71,7 @@ end
     mask = length(p.slots) - 1
     i = Int(tag) & mask
     while true
-        s = @inbounds p.slots[i + 1]
+        s = @inbounds p.slots[i+1]
         s == 0 && return (0, i + 1)
         id = Int(s & 0xffffffff)
         UInt32(s >> 32) == tag && samename(p, id, k) && return (id, i + 1)
@@ -86,10 +86,10 @@ function rehash!(p::NamePool)
     for s in old
         s == 0 && continue
         i = Int(s >> 32) & mask
-        while p.slots[i + 1] != 0
+        while p.slots[i+1] != 0
             i = (i + 1) & mask
         end
-        p.slots[i + 1] = s
+        p.slots[i+1] = s
     end
 end
 

@@ -36,3 +36,17 @@ name = ["Nat", "shiftRight"]
 [[operations]]
 digest = "fcceb449788037f6bbc028b1a95133228f1354199815ad54d73e2be0c673aa23"
 name = ["Nat", "xor"]
+
+# Digests from the checked Lean 4.34.1 Init export.
+[[operations]]
+digest = "52f587c2811c8751b63056d8efd84089b0b852985454b4b200e88f06ce6c3109"
+name = ["Nat", "div"]
+[[operations]]
+digest = "4343f0812346bb9da4e19ef060ab4c92a84e86ef37bda1d55d1b2d6ca06ab47c"
+name = ["Nat", "gcd"]
+[[operations]]
+digest = "30776290fa255c80d54fc10601c5deacad8ae8c0fcf435cb5f8b11363c533ff0"
+name = ["Nat", "mod"]
+[[operations]]
+digest = "8462b466b8bdeebd4af6e71c4bf1854268cc53056cb98a2e34219ca9bf5a6208"
+name = ["Nat", "shiftRight"]

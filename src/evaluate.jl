@@ -18,7 +18,7 @@ levelsid(e::ExportEnv, levels::Vector{Int32})::Int32 = internlist!(e.argids, e.a
 levellist(e::ExportEnv, id::Int32)::Vector{Int32} = @inbounds e.arguments[id]
 # Both list identifiers are permanent; a cached identity is as exact as a
 # nonidentity substitution and avoids repeatedly inspecting parameter levels.
-@inline function substitution(e::ExportEnv, params::Int32, levels::Int32)::Int32
+function substitution(e::ExportEnv, params::Int32, levels::Int32)::Int32
     params == 1 && levels == 1 && return IDSUB
     key = nodeword(params, levels)
     h = scopehash(key)
@@ -194,7 +194,7 @@ end
 # The memo key of expression `id` in a scope, and its hash. A closed
 # expression ignores the environment; a level-independent one ignores the
 # substitution.
-@inline function evalkey(n::Node, id::Int32, env::Env, sub::Int32)
+function evalkey(n::Node, id::Int32, env::Env, sub::Int32)
     s = leveldependent(n) ? sub : IDSUB
     closed = isclosed(n)
     closed || !isempty(env) || reject("free de Bruijn index")
@@ -303,7 +303,7 @@ function enter(e::ExportEnv, b::Value, arg::Value)::Value
     env = isclosed(n) ? EMPTY : pushenv(e, parent, readszero(n) ? arg : UNUSED)
     r.typed ? infer(e, r.a, env, r.d, false) : @evaluate(e, r.a, env, r.d, n)
 end
-@inline instbound(e::ExportEnv, i::Int32, env::Env, arg::Value)::Value =
+instbound(e::ExportEnv, i::Int32, env::Env, arg::Value)::Value =
     iszero(i) ? arg : envget(e, env, i - Int32(1))
 @noinline function instfirst(e::ExportEnv, p::Value, arg::Value)::Value
     r = rec(e, p)
@@ -330,9 +330,9 @@ end
 # and growth copies the slots in use, so positions survive nested evaluation.
 const ONSTACK = false
 const INPOOL = true
-@inline argsource(e::ExportEnv, pool::Bool)::Memory{Value} = pool ? e.store.args : e.stack.items
-@inline argsource(e::ExportEnv, ::Nothing)::Memory{Value} = e.stack.items
-@inline argat(e::ExportEnv, pool::Bool, j::Int)::Value = @inbounds argsource(e, pool)[j]
+argsource(e::ExportEnv, pool::Bool)::Memory{Value} = pool ? e.store.args : e.stack.items
+argsource(e::ExportEnv, ::Nothing)::Memory{Value} = e.stack.items
+argat(e::ExportEnv, pool::Bool, j::Int)::Value = @inbounds argsource(e, pool)[j]
 
 function apply(e::ExportEnv, f::Value, pool::Bool, lo::Int, hi::Int)::Value
     i = lo
@@ -388,9 +388,9 @@ end
 # Hash consecutive 32-bit argument handles. The word and doubleword CRC
 # operations compose identically, including when a prefix ends on an odd slot.
 @static if Sys.ARCH === :aarch64
-    @inline crcarg(h::UInt32, x::UInt32)::UInt32 =
+    crcarg(h::UInt32, x::UInt32)::UInt32 =
         ccall("llvm.aarch64.crc32cw", llvmcall, UInt32, (UInt32, UInt32), h, x)
-    @inline function spinehash(h::UInt32, src::Memory{Value}, i::Int, hi::Int)::UInt32
+    function spinehash(h::UInt32, src::Memory{Value}, i::Int, hi::Int)::UInt32
         while i < hi
             pair = word(@inbounds src[i]) | (word(@inbounds src[i+1]) << 32)
             h = crcstep(h, pair)
@@ -399,7 +399,7 @@ end
         i == hi ? crcarg(h, word(@inbounds src[i]) % UInt32) : h
     end
 else
-    @inline function spinehash(h::UInt32, src::Memory{Value}, i::Int, hi::Int)::UInt32
+    function spinehash(h::UInt32, src::Memory{Value}, i::Int, hi::Int)::UInt32
         for j = i:hi
             h = crcstep(h, word(@inbounds src[j]))
         end
@@ -408,8 +408,8 @@ else
 end
 
 # A constant syntax head is closed, unprefixed, and receives stack arguments.
-@inline spineprefix(f::Value, ::Nothing) = (f, Int32(0), 0, ordinal(f) % UInt32)
-@inline function spineprefix(f::Value, r::Rec)
+spineprefix(f::Value, ::Nothing) = (f, Int32(0), 0, ordinal(f) % UInt32)
+function spineprefix(f::Value, r::Rec)
     r.kind == KAPP && return (Value(r.a), r.b, Int(r.c), r.d % UInt32)
     f, Int32(0), 0, ordinal(f) % UInt32
 end

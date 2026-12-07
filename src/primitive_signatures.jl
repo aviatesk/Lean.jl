@@ -35,7 +35,7 @@ const primitive_leaves = let leaves = [k for k in keys(primitive_names.children)
     foreach(leaf -> push!(buckets[sizeof(leaf)+1], leaf), leaves)
     buckets
 end
-@inline function textequals(p::NamePool, offset::Int, text::String)::Bool
+function textequals(p::NamePool, offset::Int, text::String)::Bool
     GC.@preserve p text 0 == ccall(:memcmp, Cint, (Ptr{UInt8}, Ptr{UInt8}, Csize_t),
         pointer(p.bytes, offset + 1), pointer(text), sizeof(text))
 end

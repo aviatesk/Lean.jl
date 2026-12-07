@@ -4,7 +4,7 @@ mutable struct Cursor{S<:AbstractString}
     i::Int
 end
 
-@inline function eat!(c, token)
+function eat!(c, token)
     c.i + sizeof(token) - 1 <= sizeof(c.text) || return false
     @inbounds for j = 1:sizeof(token)
         codeunit(c.text, c.i + j - 1) == codeunit(token, j) || return false
@@ -13,8 +13,8 @@ end
     return true
 end
 
-@inline jsonpeek(c) = c.i <= ncodeunits(c.text) ? (@inbounds codeunit(c.text, c.i)) : UInt8(0)
-@inline function eat!(c, token::Char)
+jsonpeek(c) = c.i <= ncodeunits(c.text) ? (@inbounds codeunit(c.text, c.i)) : UInt8(0)
+function eat!(c, token::Char)
     jsonpeek(c) == UInt8(token) || return false
     c.i += 1
     true
@@ -28,7 +28,7 @@ end
 
 jsonerror(c, message) = throw(ArgumentError("JSON byte $(c.i): $message"))
 
-@inline jsonexpect!(c, token) = eat!(c, token) || jsonexpected(c, token)
+jsonexpect!(c, token) = eat!(c, token) || jsonexpected(c, token)
 @noinline jsonexpected(c, token) = jsonerror(c, "expected $(repr(string(token)))")
 
 function jsonhex!(c)
@@ -137,7 +137,7 @@ function jsonstring!(c, key::Val = Val(false))::String
     jsonerror(c, "unterminated string")
 end
 
-@inline jsondigit(c) = 0x30 <= jsonpeek(c) <= 0x39
+jsondigit(c) = 0x30 <= jsonpeek(c) <= 0x39
 
 function jsondigits!(c)
     jsondigit(c) || jsonerror(c, "expected a digit")

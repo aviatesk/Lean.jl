@@ -85,7 +85,7 @@ succeeded.
 
 | Checker | Retired user-space instructions |
 | --- | ---: |
-| Lean.jl | 309,879,360,318 |
+| Lean.jl | 311,449,706,902 |
 | nano-lean | 338,394,434,737 |
 
 ## Development

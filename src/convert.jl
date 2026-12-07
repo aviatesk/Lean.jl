@@ -6,7 +6,7 @@ const PROBE_BUDGET = 16384
 # Nodes a structural comparison may visit before it gives up.
 const SAME_FUEL = 512
 
-@inline orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) : PairKey(b, a)
+orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) : PairKey(b, a)
 
 @noinline function defeqdistinct(e::ExportEnv, t::Value, s::Value)::Bool
     key = orderedpair(t, s)
@@ -26,7 +26,7 @@ samelevels(e::ExportEnv, a::Vector{Int32}, b::Vector{Int32}) =
     length(a) == length(b) && all(i -> ueq(e.universes, a[i], b[i]), eachindex(a))
 sameconst(e::ExportEnv, a::Rec, b::Rec) = a.a == b.a && samelevels(e, a.b, b.b)
 # Level and literal comparisons that need tables run out of line.
-@inline samelevel(e::ExportEnv, a::Int32, b::Int32) = a == b || levelsequal(e, a, b)
+samelevel(e::ExportEnv, a::Int32, b::Int32) = a == b || levelsequal(e, a, b)
 @noinline levelsequal(e::ExportEnv, a::Int32, b::Int32) = ueq(e.universes, a, b)
 @noinline sameliteral(e::ExportEnv, a::Value, b::Value) = literal(e, a) == literal(e, b)
 # Numerals of either representation with the same number.
@@ -356,12 +356,12 @@ function lazydelta(e::ExportEnv, t::Value, s::Value)::Tuple{Int8,Value,Value}
         @metpast(e, t, s, pt, ps) && return (SETTLED_EQUAL, t, s)
         ht < 0 && hs < 0 && return (STUCK, t, s)
         if ht > hs
-            pt, t = pastform(t, ht, pt), @unfoldcore(e, t)
+            pt, t = pastform(t, ht, pt), unfoldcore(e, t)
         elseif hs > ht
-            ps, s = pastform(s, hs, ps), @unfoldcore(e, s)
+            ps, s = pastform(s, hs, ps), unfoldcore(e, s)
         else
             sameheadprobe(e, t, s) && return (SETTLED_EQUAL, t, s)
-            t, s = @unfoldcore(e, t), @unfoldcore(e, s)
+            t, s = unfoldcore(e, t), unfoldcore(e, s)
         end
         q = quick(e, t, s)
         q >= 0 && return settled(q, t, s)

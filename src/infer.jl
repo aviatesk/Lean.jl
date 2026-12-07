@@ -2,7 +2,7 @@
 # with `check` it also verifies the expression. `valuetype` types a value.
 
 # Checked results also depend on the declared universe parameters.
-@inline function infersub(e::ExportEnv, n::Node, sub::Int32, check::Bool)::Int32
+function infersub(e::ExportEnv, n::Node, sub::Int32, check::Bool)::Int32
     leveldependent(n) || return IDSUB
     check ? e.paramsid : sub
 end
@@ -11,7 +11,7 @@ end
     n = @inbounds e.nodes[id]
     if n.tag == Bound
         v = envget(e, env, n.a)
-        return @boundtype(e, v)
+        return boundtype(e, v)
     end
     n.tag == App && !isclosed(n) && return inferopen(e, id, n, env, sub, check)
     key, h = evalkey(n, id, env, infersub(e, n, sub, check))
@@ -39,7 +39,7 @@ end
     isnone(known) && (known = inferstore!(e, key2, h2, infernode(e, id, n, inner, sub, check), check))
     inferstore!(e, key, h, known, check)
 end
-@inline function inferstore!(e::ExportEnv, key::Key, h::UInt64, v::Value, check::Bool)::Value
+function inferstore!(e::ExportEnv, key::Key, h::UInt64, v::Value, check::Bool)::Value
     check ? putvalue!(e, Val(:checked), key, h, v) : putvalue!(e, Val(:inferred), key, h, v)
 end
 # A checked type is the type unchecked inference would compute under the identity substitution.
@@ -48,7 +48,7 @@ function checkedtype(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32)::Va
     key, h = evalkey(n, id, env, infersub(e, n, IDSUB, true))
     getvalue(e, Val(:checked), key, h)
 end
-@cycleinline function inferspine(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Value
+function inferspine(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Value
     base = length(e.exprstack)
     n = @inbounds e.nodes[id]
     while n.tag == App
@@ -70,7 +70,7 @@ end
 end
 @cycleinline function infernode(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
     tick!(e)
-    n.tag == App && return @inferspine(e, id, env, sub, check)
+    n.tag == App && return inferspine(e, id, env, sub, check)
     n.tag == Lam && return inferlambda(e, id, n, env, sub, check)
     n.tag == Pi && return inferpi(e, n, env, sub, check)
     n.tag == LetTerm && return inferlet(e, n, env, sub, check)
@@ -176,7 +176,7 @@ end
 
 # A failed check abandons the declaration and a failed probe restores the
 # depth, so the depth needs no exception handler here.
-@inline function inferboundbody(e::ExportEnv, body::Int32, env::Env, sub::Int32, x::Value, check::Bool)::Value
+function inferboundbody(e::ExportEnv, body::Int32, env::Env, sub::Int32, x::Value, check::Bool)::Value
     e.depth += 1
     t = infer(e, body, pushenv(e, env, x), sub, check)
     e.depth -= 1
@@ -226,7 +226,7 @@ function inferarg(e::ExportEnv, t::Value, arg::Int32, env::Env, sub::Int32, chec
         n = @inbounds e.nodes[arg]
         if n.tag == Bound
             v = envget(e, env, n.a)
-            @defeq(e, @boundtype(e, v), Value(fields.b)) || mismatch(arg)
+            @defeq(e, boundtype(e, v), Value(fields.b)) || mismatch(arg)
             return @instpi(e, p, readszero(@inbounds e.nodes[fields.a]) ? v : UNUSED)
         end
         if n.tag == Lam && ispi(e, Value(fields.b))

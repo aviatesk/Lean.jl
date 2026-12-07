@@ -5,7 +5,7 @@
 # Raised when a bounded probe runs out of steps; the probe answers false.
 struct ProbeExhausted <: Exception end
 
-@inline function tick!(e::ExportEnv)
+function tick!(e::ExportEnv)
     e.fuel -= 1
     e.fuel > 0 || outoffuel(e)
     nothing

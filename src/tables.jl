@@ -14,11 +14,11 @@ struct ScopeWindow
 end
 ScopeWindow(n::Int) = ScopeWindow(zeromemory(ScopeSlot, n))
 clear!(m::ScopeWindow) = (zerofill!(m.entries); nothing)
-@inline function memoget(m::ScopeWindow, key::UInt64, h::UInt64)::UInt64
+function memoget(m::ScopeWindow, key::UInt64, h::UInt64)::UInt64
     x = @inbounds m.entries[Int(h & (length(m.entries) - 1))+1]
     x.key == key ? x.val : UInt64(0)
 end
-@inline function scopeput!(m::ScopeWindow, key::UInt64, h::UInt64, v::UInt64)
+function scopeput!(m::ScopeWindow, key::UInt64, h::UInt64, v::UInt64)
     @inbounds m.entries[Int(h & (length(m.entries) - 1))+1] = ScopeSlot(key, v)
     nothing
 end
@@ -50,21 +50,21 @@ function recycle!(m::Memo{S}) where {S}
     nothing
 end
 
-@inline pairhash(a::UInt64, b::UInt32)::UInt64 = mix(mix(UInt64(0xffffffff), a), UInt64(b))
+pairhash(a::UInt64, b::UInt32)::UInt64 = mix(mix(UInt64(0xffffffff), a), UInt64(b))
 const Key = Tuple{UInt64,UInt32}
-@inline keyhash(k::Key) = pairhash(k[1], k[2])
-@inline scopehash(key::UInt64) = mix(UInt64(0xffffffff), key)
-@inline slothash(x::Entry) = pairhash(x.first, x.second)
-@inline slothash(x::ScopeSlot) = scopehash(x.key)
-@inline matches(x::Entry, k::Key) = x.first == k[1] && x.second == k[2]
-@inline matches(x::ScopeSlot, k::UInt64) = x.key == k
-@inline makeslot(::Type{Entry}, k::Key, v::UInt32) = Entry(k[1], k[2], v)
-@inline makeslot(::Type{ScopeSlot}, k::UInt64, v::UInt64) = ScopeSlot(k, v)
+keyhash(k::Key) = pairhash(k[1], k[2])
+scopehash(key::UInt64) = mix(UInt64(0xffffffff), key)
+slothash(x::Entry) = pairhash(x.first, x.second)
+slothash(x::ScopeSlot) = scopehash(x.key)
+matches(x::Entry, k::Key) = x.first == k[1] && x.second == k[2]
+matches(x::ScopeSlot, k::UInt64) = x.key == k
+makeslot(::Type{Entry}, k::Key, v::UInt32) = Entry(k[1], k[2], v)
+makeslot(::Type{ScopeSlot}, k::UInt64, v::UInt64) = ScopeSlot(k, v)
 
 # The payload stored under the key, or zero.
-@inline memoget(m::Memo{Entry}, key::Key, h::UInt64) = memopayload(m.entries, key, h)
-@inline memoget(m::Memo{ScopeSlot}, key::UInt64, h::UInt64) = memopayload(m.entries, key, h)
-@inline function memopayload(entries::Memory, key, h::UInt64)
+memoget(m::Memo{Entry}, key::Key, h::UInt64) = memopayload(m.entries, key, h)
+memoget(m::Memo{ScopeSlot}, key::UInt64, h::UInt64) = memopayload(m.entries, key, h)
+function memopayload(entries::Memory, key, h::UInt64)
     mask = length(entries) - 1
     i = (h & mask) % Int + 1
     @inbounds while true
@@ -75,7 +75,7 @@ const Key = Tuple{UInt64,UInt32}
     end
 end
 # Store a nonzero payload and tell the caller if the table needs to grow.
-@inline function memoput!(m::Memo{S}, key, h::UInt64, v)::Bool where {S}
+function memoput!(m::Memo{S}, key, h::UInt64, v)::Bool where {S}
     entries = m.entries
     mask = length(entries) - 1
     i = (h & mask) % Int + 1
@@ -134,7 +134,7 @@ function clear!(m::PairMemo)
     nothing
 end
 # Return the existing payload or zero and the slot where the key belongs.
-@inline function pairlookup(m::PairMemo, key::UInt64)::Tuple{UInt32,Int}
+function pairlookup(m::PairMemo, key::UInt64)::Tuple{UInt32,Int}
     slots, epoch = m.slots, m.epoch
     mask = length(slots) - 1
     i = (mix(UInt64(0xffffffff), key) & mask) % Int + 1
@@ -146,7 +146,7 @@ end
     end
 end
 # The supplied slot must still be vacant in the current epoch.
-@inline function pairinsert!(m::PairMemo, key::UInt64, slot::Int, val::UInt32)::Bool
+function pairinsert!(m::PairMemo, key::UInt64, slot::Int, val::UInt32)::Bool
     @inbounds m.slots[slot] = PairSlot(key, val, m.epoch)
     m.count += 1
     2m.count > length(m.slots)
@@ -169,44 +169,44 @@ end
 # Typed access to the table named by `t`, a field of the checker's tables.
 # A value or environment payload is its handle; a flag is stored as one plus
 # its value so that zero still means absent.
-@inline table(e, ::Val{F}) where {F} = getfield(e.tables, F)
+table(e, ::Val{F}) where {F} = getfield(e.tables, F)
 @noinline growtable!(e, t::Val) = grow!(table(e, t))
-@inline getvalue(e, t::Val, k::Union{Key,UInt64}, h::UInt64)::Value = Value(memoget(table(e, t), k, h) % Int32)
-@inline function putvalue!(e, t::Val, k::Key, h::UInt64, v::Value)::Value
+getvalue(e, t::Val, k::Union{Key,UInt64}, h::UInt64)::Value = Value(memoget(table(e, t), k, h) % Int32)
+function putvalue!(e, t::Val, k::Key, h::UInt64, v::Value)::Value
     memoput!(table(e, t), k, h, word(v) % UInt32) && growtable!(e, t)
     v
 end
-@inline function putvalue!(e, t::Val, k::UInt64, h::UInt64, v::Value)::Value
+function putvalue!(e, t::Val, k::UInt64, h::UInt64, v::Value)::Value
     memoput!(table(e, t), k, h, word(v)) && growtable!(e, t)
     v
 end
-@inline getenv(e, t::Val, k::Key, h::UInt64)::Env = Env(memoget(table(e, t), k, h) % Int32)
-@inline function putenv!(e, t::Val, k::Key, h::UInt64, env::Env)::Env
+getenv(e, t::Val, k::Key, h::UInt64)::Env = Env(memoget(table(e, t), k, h) % Int32)
+function putenv!(e, t::Val, k::Key, h::UInt64, env::Env)::Env
     memoput!(table(e, t), k, h, word(env) % UInt32) && growtable!(e, t)
     env
 end
 # The flag stored under the key: -1 when absent, else 0 or 1.
-@inline getflag(e, t::Val, k::Key, h::UInt64)::Int = memoget(table(e, t), k, h) % Int - 1
-@inline function putflag!(e, t::Val, k::Key, h::UInt64, r::Bool)
+getflag(e, t::Val, k::Key, h::UInt64)::Int = memoget(table(e, t), k, h) % Int - 1
+function putflag!(e, t::Val, k::Key, h::UInt64, r::Bool)
     memoput!(table(e, t), k, h, UInt32(r) + UInt32(1)) && growtable!(e, t)
     nothing
 end
 
 # Keys.
-@inline nodeword(a::Int32, b::Int32) = UInt64(reinterpret(UInt32, a)) << 32 | UInt64(reinterpret(UInt32, b))
+nodeword(a::Int32, b::Int32) = UInt64(reinterpret(UInt32, a)) << 32 | UInt64(reinterpret(UInt32, b))
 # An expression evaluated or inferred in an interned environment.
-@inline EnvKey(id::Int32, s::Int32, env::Env)::Key = (nodeword(id, s), word(env) % UInt32)
-@inline ClosedKey(id::Int32, s::Int32)::Key = (nodeword(id, s), UInt32(0))
+EnvKey(id::Int32, s::Int32, env::Env)::Key = (nodeword(id, s), word(env) % UInt32)
+ClosedKey(id::Int32, s::Int32)::Key = (nodeword(id, s), UInt32(0))
 # A pair of values, ordered as given.
-@inline PairKey(a::Value, b::Value)::Key = (word(a), word(b) % UInt32)
+PairKey(a::Value, b::Value)::Key = (word(a), word(b) % UInt32)
 # An environment restricted to the slots named by a mask.
-@inline TrimKey(env::Env, mask::UInt64)::Key = (mask, word(env) % UInt32)
+TrimKey(env::Env, mask::UInt64)::Key = (mask, word(env) % UInt32)
 # A projection out of a value.
-@inline ProjKey(source::Value, name::Int32, index::Int32)::Key = (nodeword(name, index), word(source) % UInt32)
+ProjKey(source::Value, name::Int32, index::Int32)::Key = (nodeword(name, index), word(source) % UInt32)
 # A computation rule of a recursor for a constructor at universe arguments.
-@inline RuleKey(rec::Int32, ctor::Int32, levels::Int32)::Key = (nodeword(rec, ctor), reinterpret(UInt32, levels))
+RuleKey(rec::Int32, ctor::Int32, levels::Int32)::Key = (nodeword(rec, ctor), reinterpret(UInt32, levels))
 # A local introduced at a binder depth for a domain.
-@inline LocalKey(depth::Int, dom::Value)::Key = (UInt64(depth), word(dom) % UInt32)
+LocalKey(depth::Int, dom::Value)::Key = (UInt64(depth), word(dom) % UInt32)
 
 # Interned neutral spines, probed without building the argument vector.
 # Each nonzero slot packs the hash in the low half and the app handle above it.

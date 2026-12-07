@@ -26,14 +26,14 @@ end
 
 const HASH_MUL = 0x9e3779b97f4a7c15
 const HASH_SEED = 0xc2b2ae3d27d4eb4f
-@inline mixword(h::UInt64, w::UInt64) = ((h ⊻ w) * HASH_MUL) ⊻ (h >> 29)
-@inline hashtag(h::UInt64)::UInt32 = UInt32((h * HASH_MUL) >> 32)
+mixword(h::UInt64, w::UInt64) = ((h ⊻ w) * HASH_MUL) ⊻ (h >> 29)
+hashtag(h::UInt64)::UInt32 = UInt32((h * HASH_MUL) >> 32)
 
 # The last `n` (1 to 7) bytes at `ptr` as a zero-padded word. The unchecked
 # form reads the bytes after the text too, which the import buffer allows.
-@inline tailword(ptr::Ptr{UInt8}, n::Int, ::Val{false})::UInt64 =
+tailword(ptr::Ptr{UInt8}, n::Int, ::Val{false})::UInt64 =
     unsafe_load(Ptr{UInt64}(ptr)) & ((UInt64(1) << (8n)) - 1)
-@inline function tailword(ptr::Ptr{UInt8}, n::Int, ::Val{true})::UInt64
+function tailword(ptr::Ptr{UInt8}, n::Int, ::Val{true})::UInt64
     w = UInt64(0)
     for j = 0:n-1
         w |= UInt64(unsafe_load(ptr + j)) << (8j)
@@ -41,7 +41,7 @@ const HASH_SEED = 0xc2b2ae3d27d4eb4f
     w
 end
 
-@inline function texthash(k::TextKey, checked::Val)::UInt32
+function texthash(k::TextKey, checked::Val)::UInt32
     h = mixword(HASH_SEED ⊻ UInt64(k.parent), UInt64(k.len))
     i = 0
     while i + 8 <= k.len
@@ -51,23 +51,23 @@ end
     i < k.len && (h = mixword(h, tailword(k.ptr + i, k.len - i, checked)))
     hashtag(h)
 end
-@inline function numberhash(k::NumberKey)::UInt32
+function numberhash(k::NumberKey)::UInt32
     hashtag(mixword(mixword(HASH_SEED ⊻ UInt64(k.parent), UInt64(k.value)), HASH_MUL))
 end
 
-@inline function samename(p::NamePool, id::Int, k::TextKey)::Bool
+function samename(p::NamePool, id::Int, k::TextKey)::Bool
     @inbounds p.parents[id] == k.parent && p.labels[id] >= 0 && p.lengths[id] == k.len || return false
     GC.@preserve p begin
         offset = @inbounds p.labels[id]
         0 == ccall(:memcmp, Cint, (Ptr{UInt8}, Ptr{UInt8}, Csize_t), pointer(p.bytes, offset + 1), k.ptr, k.len)
     end
 end
-@inline function samename(p::NamePool, id::Int, k::NumberKey)::Bool
+function samename(p::NamePool, id::Int, k::NumberKey)::Bool
     @inbounds p.parents[id] == k.parent && p.labels[id] == -(k.value + 1)
 end
 
 # The name with this key, or zero, and the slot where it belongs.
-@inline function lookupslot(p::NamePool, tag::UInt32, k)::Tuple{Int,Int}
+function lookupslot(p::NamePool, tag::UInt32, k)::Tuple{Int,Int}
     mask = length(p.slots) - 1
     i = Int(tag) & mask
     while true
@@ -116,14 +116,14 @@ end
 
 # The name `parent.text`; `ptr` must stay valid for the call. `checked` is
 # `Val(true)` unless the text is followed by at least seven readable bytes.
-@inline function internname!(p::NamePool, parent::Int32, ptr::Ptr{UInt8}, len::Int, checked::Val)::Int32
+function internname!(p::NamePool, parent::Int32, ptr::Ptr{UInt8}, len::Int, checked::Val)::Int32
     key = TextKey(parent, ptr, len)
     tag = texthash(key, checked)
     id, slot = lookupslot(p, tag, key)
     id != 0 && return Int32(id)
     insertname!(p, slot, tag, parent, pooltext!(p, ptr, len), len)
 end
-@inline function internnumber!(p::NamePool, parent::Int32, value::Int)::Int32
+function internnumber!(p::NamePool, parent::Int32, value::Int)::Int32
     key = NumberKey(parent, value)
     tag = numberhash(key)
     id, slot = lookupslot(p, tag, key)

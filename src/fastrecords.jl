@@ -19,11 +19,11 @@ function Token(text::String)
     Token(ntuple(word, 4), ntuple(mask, 4), n)
 end
 
-@inline load64(q::Ptr{UInt8}) = unsafe_load(Ptr{UInt64}(q))
-@inline byteat(base::Ptr{UInt8}, p::Int) = unsafe_load(base + (p - 1))
+load64(q::Ptr{UInt8}) = unsafe_load(Ptr{UInt64}(q))
+byteat(base::Ptr{UInt8}, p::Int) = unsafe_load(base + (p - 1))
 
 # Whether token `t` occurs at offset `p`.
-@inline function hastoken(base::Ptr{UInt8}, p::Int, t::Token)::Bool
+function hastoken(base::Ptr{UInt8}, p::Int, t::Token)::Bool
     q = base + (p - 1)
     d = (load64(q) ⊻ t.words[1]) & t.masks[1]
     d |= (load64(q + 8) ⊻ t.words[2]) & t.masks[2]
@@ -34,13 +34,13 @@ end
 
 # The number of ASCII digits starting the little-endian word. A carry out of
 # a byte only reaches later bytes, after the first non-digit.
-@inline function leadingdigits(word::UInt64)::Int
+function leadingdigits(word::UInt64)::Int
     x = word ⊻ 0x3030303030303030
     nondigit = (x | (x + 0x0606060606060606)) & 0xf0f0f0f0f0f0f0f0
     trailing_zeros(nondigit) >> 3
 end
 # The value of eight decimal digits, one per byte, most significant first.
-@inline function swardigits(digits::UInt64)::Int
+function swardigits(digits::UInt64)::Int
     pairs = (digits * UInt64(10) + (digits >> 8)) & 0x00ff00ff00ff00ff
     quads = (pairs * UInt64(100) + (pairs >> 16)) & 0x0000ffff0000ffff
     Int((quads & 0xffff) * UInt64(10000) + (quads >> 32))
@@ -49,7 +49,7 @@ const DIGIT_BITS = 0x0f0f0f0f0f0f0f0f
 
 # The decimal index at offset `p` and the offset after it, which is zero when
 # no valid index below typemax(Int32) starts there (JSON allows no leading zeros).
-@inline function index(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
+function index(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
     w = load64(base + (p - 1))
     n = leadingdigits(w)
     n == 0 && return (0, 0)
@@ -58,7 +58,7 @@ const DIGIT_BITS = 0x0f0f0f0f0f0f0f0f
     longindex(base, p + 8, swardigits(w & DIGIT_BITS))
 end
 # Nine or ten digits: the eight digits before `p` have value `x`.
-@inline function longindex(base::Ptr{UInt8}, p::Int, x::Int)::Tuple{Int,Int}
+function longindex(base::Ptr{UInt8}, p::Int, x::Int)::Tuple{Int,Int}
     d = Int(byteat(base, p)) - 48
     0 <= d <= 9 || return (x, p)
     x = 10x + d
@@ -73,14 +73,14 @@ end
 const POWERS10 = (10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000)
 # A decimal value of at most eighteen digits and the offset after it, or
 # (0, 0). Name components may exceed the Int32 range of export IDs.
-@inline function wideindex(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
+function wideindex(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
     w = load64(base + (p - 1))
     leadingdigits(w) < 8 && return index(base, p)
     (w & 0xff) == 0x30 && return (0, 0)
     widetail(base, p + 8, swardigits(w & DIGIT_BITS))
 end
 # Up to ten more digits follow the eight digits of value `x` before `p`.
-@inline function widetail(base::Ptr{UInt8}, p::Int, x::Int)::Tuple{Int,Int}
+function widetail(base::Ptr{UInt8}, p::Int, x::Int)::Tuple{Int,Int}
     w = load64(base + (p - 1))
     n = leadingdigits(w)
     n == 0 && return (x, p)
@@ -144,7 +144,7 @@ const T_CONST = Token("{\"const\":{\"name\":")
 const T_US = Token(",\"us\":[")
 
 # Match a known seven- or eight-digit expression ID and the record terminator.
-@inline function predictapp(base::Ptr{UInt8}, p::Int, id::Int)::Int
+function predictapp(base::Ptr{UInt8}, p::Int, id::Int)::Int
     hi, lo = divrem(id, 10000)
     digits = UInt64(@inbounds DECIMAL4[hi+1]) | (UInt64(@inbounds DECIMAL4[lo+1]) << 32)
     if id < 10_000_000
@@ -155,19 +155,19 @@ const T_US = Token(",\"us\":[")
 end
 
 # Positions are valid references to existing, densely numbered objects.
-@inline densename(e::ExportEnv, x::Int) = e.nameids.firstgap == typemax(Int32) && x < length(e.names)
-@inline denselevel(e::ExportEnv, x::Int) = e.levelids.firstgap == typemax(Int32) && x < length(e.levels)
+densename(e::ExportEnv, x::Int) = e.nameids.firstgap == typemax(Int32) && x < length(e.names)
+denselevel(e::ExportEnv, x::Int) = e.levelids.firstgap == typemax(Int32) && x < length(e.levels)
 # A new expression numbered `id` is the next dense one.
-@inline nextnode(e::ExportEnv, id::Int) = e.termids.firstgap == typemax(Int32) && id == length(e.nodes)
+nextnode(e::ExportEnv, id::Int) = e.termids.firstgap == typemax(Int32) && id == length(e.nodes)
 
 # Return zero for a missing raw ID; the general reader reports its exact error.
-@inline function compactref(items, ids, raw::Int)::Int32
+function compactref(items, ids, raw::Int)::Int32
     if raw < ids.firstgap
         return raw < length(items) ? Int32(raw + 1) : Int32(0)
     end
     get(ids.sparse, Int32(raw), Int32(0))
 end
-@inline function compactnewnode(e::ExportEnv, id::Int)::Bool
+function compactnewnode(e::ExportEnv, id::Int)::Bool
     ids = e.termids
     gap = ids.firstgap
     gap == typemax(Int32) && return id >= length(e.nodes)
@@ -215,7 +215,7 @@ end
 
 # Both operands precede the next dense ID. Their cached flags combine in the
 # same way as the corresponding expression facts.
-@inline function pushdenseapp!(e::ExportEnv, fn::Int, arg::Int)
+function pushdenseapp!(e::ExportEnv, fn::Int, arg::Int)
     f, a = Int32(fn + 1), Int32(arg + 1)
     fnode, anode = @inbounds e.nodes[f], e.nodes[a]
     ff, af = @inbounds e.facts[f], e.facts[a]
@@ -249,7 +249,7 @@ end
 end
 
 # The offset after `<binderInfo>","body":`, or zero.
-@inline function binderkind(base::Ptr{UInt8}, p::Int)::Int
+function binderkind(base::Ptr{UInt8}, p::Int)::Int
     hastoken(base, p, T_DEFAULT) && return p + T_DEFAULT.len
     hastoken(base, p, T_IMPLICIT) && return p + T_IMPLICIT.len
     hastoken(base, p, T_INST_IMPLICIT) && return p + T_INST_IMPLICIT.len
@@ -279,7 +279,7 @@ end
     true
 end
 # `{"forallE":{...},"ie":I}` from its first byte.
-@inline function fastforall!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
+function fastforall!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     hastoken(base, p, T_FORALL) || return 0
     body, name, type, i = binderfields(base, p + T_FORALL.len)
     i != 0 && hastoken(base, i, T_IE) || return 0
@@ -295,7 +295,7 @@ end
     pushbinder!(e, Lam, id, name, type, body) ? j + T_END2.len : 0
 end
 # The rest of `{"ie":I,"sort":L}` after the index.
-@inline function fastsort!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
+function fastsort!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
     hastoken(base, i, T_SORT) || return 0
     level, j = index(base, i + T_SORT.len)
     j != 0 && hastoken(base, j, T_END1) || return 0
@@ -304,7 +304,7 @@ end
     j + T_END1.len
 end
 # The rest of `{"ie":I,"letE":{...}}` after the index.
-@inline function fastlet!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
+function fastlet!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
     hastoken(base, i, T_LETE) || return 0
     body, name, type, value, j = letfields(base, i + T_LETE.len)
     j != 0 && hastoken(base, j, T_END2) || return 0
@@ -313,7 +313,7 @@ end
     j + T_END2.len
 end
 # Match `B,"name":N,"nondep":false,"type":T,"value":V` and return its values and the offset after.
-@inline function letfields(base::Ptr{UInt8}, p::Int)::NTuple{5,Int}
+function letfields(base::Ptr{UInt8}, p::Int)::NTuple{5,Int}
     body, i = index(base, p)
     i != 0 && hastoken(base, i, T_NAME) || return (0, 0, 0, 0, 0)
     name, i = index(base, i + T_NAME.len)
@@ -328,7 +328,7 @@ end
     (body, name, type, value, i)
 end
 # The rest of `{"ie":I,"proj":{"idx":N,"struct":S,"typeName":T}}` after the index.
-@inline function fastproj!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
+function fastproj!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
     hastoken(base, i, T_PROJ) || return 0
     idx, j = index(base, i + T_PROJ.len)
     j != 0 && hastoken(base, j, T_STRUCT) || return 0
@@ -340,7 +340,7 @@ end
     addnode!(e, id, Node(Proj, e.names[typename+1], Int32(idx), Int32(source + 1)))
     j + T_END2.len
 end
-@inline function fastie!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
+function fastie!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     hastoken(base, p, T_IE_OPEN) || return 0
     id, i = index(base, p + T_IE_OPEN.len)
     i == 0 && return 0
@@ -352,14 +352,14 @@ end
 
 # Level records append the next dense level. Each one resolves its operands
 # through dense references only; anything else uses the general reader.
-@inline function fastsucc!(e::ExportEnv, base::Ptr{UInt8}, i::Int)::Int
+function fastsucc!(e::ExportEnv, base::Ptr{UInt8}, i::Int)::Int
     hastoken(base, i, T_SUCC) || return 0
     a, j = index(base, i + T_SUCC.len)
     j != 0 && hastoken(base, j, T_END1) && denselevel(e, a) || return 0
     push!(e.levels, universe!(e.universes, LSucc, e.levels[a+1]))
     j + T_END1.len
 end
-@inline function fastpair!(e::ExportEnv, base::Ptr{UInt8}, i::Int, tag::LevelTag, open::Token)::Int
+function fastpair!(e::ExportEnv, base::Ptr{UInt8}, i::Int, tag::LevelTag, open::Token)::Int
     hastoken(base, i, open) || return 0
     a, j = index(base, i + open.len)
     j != 0 && byteat(base, j) == UInt8(',') || return 0
@@ -375,7 +375,7 @@ end
     push!(e.levels, universe!(e.universes, LParam, e.names[n+1]))
     j + T_END1.len
 end
-@inline function fastlevel!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
+function fastlevel!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     hastoken(base, p, T_IL) || return 0
     id, i = index(base, p + T_IL.len)
     i != 0 && e.levelids.firstgap == typemax(Int32) && id == length(e.levels) || return 0
@@ -399,8 +399,8 @@ end
 
 # The universe list `[a,b,...]` after `"us":[` collected into `e.levelbuf`;
 # returns the offset after the closing bracket, or zero.
-@inline levelindex(e::ExportEnv, x::Int, ::Val{true}) = x < length(e.levels) ? x + 1 : 0
-@inline levelindex(e::ExportEnv, x::Int, ::Val{false}) = Int(compactref(e.levels, e.levelids, x))
+levelindex(e::ExportEnv, x::Int, ::Val{true}) = x < length(e.levels) ? x + 1 : 0
+levelindex(e::ExportEnv, x::Int, ::Val{false}) = Int(compactref(e.levels, e.levelids, x))
 
 @inline function levellist!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     empty!(e.levelbuf)
@@ -409,7 +409,7 @@ end
     levellist!(e, base, p, Val(true)) : levellist!(e, base, p, Val(false))
 end
 
-@inline function levellist!(e::ExportEnv, base::Ptr{UInt8}, p::Int, dense::Val)::Int
+function levellist!(e::ExportEnv, base::Ptr{UInt8}, p::Int, dense::Val)::Int
     buf = e.levelbuf
     while true
         x, p = index(base, p)
@@ -440,7 +440,7 @@ end
 
 # The length of the unescaped UTF-8 text at `p` before its closing quote,
 # or -1 for escapes, invalid Unicode or control bytes.
-@inline function textlength(base::Ptr{UInt8}, p::Int)::Int
+function textlength(base::Ptr{UInt8}, p::Int)::Int
     n = 0
     while true
         w = load64(base + (p - 1 + n))
@@ -472,7 +472,7 @@ end
         n += 1
     end
 end
-@inline function pushname!(e::ExportEnv, id::Int, name::Int32)::Bool
+function pushname!(e::ExportEnv, id::Int, name::Int32)::Bool
     e.nameids.firstgap == typemax(Int32) && id == length(e.names) || return false
     push!(e.names, name)
     true
@@ -485,7 +485,7 @@ end
     pushname!(e, id, name) ? p + n + T_STR_END.len : 0
 end
 # The rest of `{"in":I,"num":{"i":V,"pre":P}}` after `"i":`.
-@inline function fastnumber!(e::ExportEnv, base::Ptr{UInt8}, p::Int, id::Int)::Int
+function fastnumber!(e::ExportEnv, base::Ptr{UInt8}, p::Int, id::Int)::Int
     value, i = wideindex(base, p)
     i != 0 && hastoken(base, i, T_PRE) || return 0
     parent, i = index(base, i + T_PRE.len)
@@ -494,7 +494,7 @@ end
     name = internnumber!(e.parts, e.names[parent+1], value)
     pushname!(e, id, name) ? i + T_END2.len : 0
 end
-@inline function fastname!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
+function fastname!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     hastoken(base, p, T_IN) || return 0
     id, i = index(base, p + T_IN.len)
     i != 0 && e.nameids.firstgap == typemax(Int32) && id == length(e.names) || return 0
@@ -569,7 +569,7 @@ function theoremparams(base::Ptr{UInt8}, p::Int)
 end
 
 # Match `],"name":N<typetoken>T,"value":V}}` and return (N, T, V, offset after) or zeros.
-@inline function constanttail(base::Ptr{UInt8}, i::Int, typetoken::Token)::NTuple{4,Int}
+function constanttail(base::Ptr{UInt8}, i::Int, typetoken::Token)::NTuple{4,Int}
     hastoken(base, i, T_THM_NAME) || return (0, 0, 0, 0)
     id, i = index(base, i + T_THM_NAME.len)
     i != 0 && hastoken(base, i, typetoken) || return (0, 0, 0, 0)
@@ -594,7 +594,7 @@ end
 
 # The unfolding height of the hint after `"hints":` and the offset after the
 # following `"levelParams":[`, or zeros.
-@inline function hintfields(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
+function hintfields(base::Ptr{UInt8}, p::Int)::Tuple{Int,Int}
     hastoken(base, p, T_ABBREV) && return (typemax(Int), p + T_ABBREV.len)
     hastoken(base, p, T_OPAQUE_HINT) && return (0, p + T_OPAQUE_HINT.len)
     hastoken(base, p, T_REGULAR) || return (0, 0)

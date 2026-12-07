@@ -24,14 +24,14 @@ const LEVELDEP = 0x02
 const READSZERO = 0x04
 # The top five bits store the application spine length, saturated at 31.
 const SPINE_LIMIT = 0x1f
-@inline shortspinelength(n::Node) = n.flags >> 3
+shortspinelength(n::Node) = n.flags >> 3
 nodeflags(f::ExprFacts) =
     (f.support == 0 ? CLOSED : 0x00) | (f.leveldependent ? LEVELDEP : 0x00) |
     (isodd(f.mask) ? READSZERO : 0x00)
 withflags(n::Node, f::ExprFacts) = Node(n.tag, n.flags | nodeflags(f), n.a, n.b, n.c)
-@inline isclosed(n::Node) = !iszero(n.flags & CLOSED)
-@inline leveldependent(n::Node) = !iszero(n.flags & LEVELDEP)
-@inline readszero(n::Node) = !iszero(n.flags & READSZERO)
+isclosed(n::Node) = !iszero(n.flags & CLOSED)
+leveldependent(n::Node) = !iszero(n.flags & LEVELDEP)
+readszero(n::Node) = !iszero(n.flags & READSZERO)
 
 # `height` orders lazy delta unfolding: zero for opaque hints, the regular
 # height plus one, or typemax for abbreviations. `body` is zero when the
@@ -75,13 +75,13 @@ struct NameTable{T}
     slots::Vector{Union{Nothing,T}}
 end
 NameTable{T}() where {T} = NameTable{T}(Union{Nothing,T}[])
-@inline function Base.get(t::NameTable, id, default)
+function Base.get(t::NameTable, id, default)
     1 <= id <= length(t.slots) || return default
     value = @inbounds t.slots[id]
     isnothing(value) ? default : value
 end
 Base.haskey(t::NameTable, id) = !isnothing(get(t, id, nothing))
-@inline function Base.getindex(t::NameTable{T}, id) where {T}
+function Base.getindex(t::NameTable{T}, id) where {T}
     value = get(t, id, nothing)
     isnothing(value) && throw(KeyError(id))
     value::T
@@ -101,13 +101,13 @@ struct PooledTable{T}
     items::Vector{T}
 end
 PooledTable{T}() where {T} = PooledTable{T}(Int32[], T[])
-@inline function Base.get(t::PooledTable, id, default)
+function Base.get(t::PooledTable, id, default)
     1 <= id <= length(t.positions) || return default
     i = @inbounds t.positions[id]
     iszero(i) ? default : @inbounds t.items[i]
 end
 Base.haskey(t::PooledTable, id) = 1 <= id <= length(t.positions) && !iszero(@inbounds t.positions[id])
-@inline function Base.getindex(t::PooledTable, id)
+function Base.getindex(t::PooledTable, id)
     haskey(t, id) || throw(KeyError(id))
     @inbounds t.items[t.positions[id]]
 end
@@ -199,7 +199,7 @@ mutable struct ListTable
     slots::Vector{Int32}
 end
 ListTable() = ListTable(zeros(Int32, 1 << 8))
-@inline function listhash(list::Vector{Int32})::UInt64
+function listhash(list::Vector{Int32})::UInt64
     h = UInt64(length(list)) * 0x9e3779b97f4a7c15
     for x in list
         h = (h ⊻ (x % UInt32)) * 0xff51afd7ed558ccd
@@ -207,7 +207,7 @@ ListTable() = ListTable(zeros(Int32, 1 << 8))
     end
     h
 end
-@inline function samelist(a::Vector{Int32}, b::Vector{Int32})::Bool
+function samelist(a::Vector{Int32}, b::Vector{Int32})::Bool
     length(a) == length(b) || return false
     @inbounds for i in eachindex(a)
         a[i] == b[i] || return false
@@ -310,4 +310,4 @@ Base.@kwdef mutable struct ExportEnv
     deferred::String = ""
 end
 
-@inline declparams(e::ExportEnv, d::Declaration) = @inbounds e.parameterlistsbyid[d.paramsid]
+declparams(e::ExportEnv, d::Declaration) = @inbounds e.parameterlistsbyid[d.paramsid]

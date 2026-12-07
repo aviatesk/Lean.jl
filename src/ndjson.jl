@@ -33,7 +33,7 @@ end
 # whether that untracked bit could be present.
 underbinder(body::ExprFacts) = (body.mask >> 1) | (UInt64(body.support > 64) << 63)
 
-@inline function applicationnode(e::ExportEnv, fn, arg)
+function applicationnode(e::ExportEnv, fn, arg)
     operand = @inbounds e.nodes[arg]
     # Bound operands carry a one-based index directly into the context.
     bound = operand.tag == Bound ? operand.a + Int32(1) : Int32(0)
@@ -42,7 +42,7 @@ underbinder(body::ExprFacts) = (body.mask >> 1) | (UInt64(body.support > 64) << 
     Node(App, length << 3, fn, arg, bound)
 end
 
-@inline function applicationfacts!(e::ExportEnv, fn, arg)
+function applicationfacts!(e::ExportEnv, fn, arg)
     f, a = e.facts[fn], e.facts[arg]
     support = max(f.support, a.support)
     mask = f.mask | a.mask

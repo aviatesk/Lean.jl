@@ -1,12 +1,12 @@
-# Small helpers of the evaluation, inference and conversion cycle, inlined at their call sites in
-# those files (see `@cycleinline`). They precede the cycle so that its functions can use the macros;
-# elsewhere they are ordinary calls.
+# Small helpers of the evaluation, inference and conversion cycle. Those defined with `@cycleinline`
+# are inlined where the cycle calls them as macros; the others are ordinary functions. They precede
+# the cycle so that its functions can use the macros.
 
 @cycleinline force(e::ExportEnv, v::Value)::Value = isdelayed(e, v) ? forcedelayed(e, v) : v
 
 # Reuse the last value if the current scope agrees on every slot the application
 # reads. Remember this scope so a repeated visit can skip the agreement check.
-@cycleinline function evalopen(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
+function evalopen(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
     key = nodeword(id, sub)
     h = scopehash(key)
     last = memoget(table(e, Val(:agrees)), key, h)
@@ -44,7 +44,7 @@ end
     if isclosed(n)
         env = EMPTY
     elseif n.tag == App
-        return @evalopen(e, id, env, s)
+        return evalopen(e, id, env, s)
     end
     key = EnvKey(id, s, env)
     h = keyhash(key)
@@ -73,7 +73,7 @@ end
 # Handle identity needs no reduction or cache lookup.
 @cycleinline defeq(e::ExportEnv, t::Value, s::Value)::Bool = t == s || defeqdistinct(e, t, s)
 
-@cycleinline boundtype(e::ExportEnv, v::Value) = isvar(e, v) ? vartype(e, v) : valuetype(e, v)
+boundtype(e::ExportEnv, v::Value) = isvar(e, v) ? vartype(e, v) : valuetype(e, v)
 
 # The reduction of a non-Pi type stays out of line, see `reducetopi`.
 @cycleinline topi(e::ExportEnv, t::Value)::Value = ispi(e, t) ? t : reducetopi(e, t)
@@ -92,7 +92,7 @@ end
     end
     true
 end
-@cycleinline function sameheads(e::ExportEnv, a::Value, b::Value)::Bool
+function sameheads(e::ExportEnv, a::Value, b::Value)::Bool
     a == b && return true
     ra, rb = rec(e, a), rec(e, b)
     ra.kind == KCONST && rb.kind == KCONST && return sameconst(e, ra, rb)
@@ -102,7 +102,7 @@ end
 @cycleinline function defeqapp(e::ExportEnv, t::Value, s::Value)::Bool
     isapp(e, t) && isapp(e, s) || return false
     nargs(e, t) == nargs(e, s) || return false
-    @sameheads(e, apphead(e, t), apphead(e, s)) && @argseq(e, t, s)
+    sameheads(e, apphead(e, t), apphead(e, s)) && @argseq(e, t, s)
 end
 
 # Structural comparison does not grow the store, so the argument pool stays valid.
@@ -131,7 +131,7 @@ end
     r = offset(e, t, s)
     r >= 0 ? r : closednat(e, t, s)
 end
-@cycleinline function unfoldcore(e::ExportEnv, v::Value)::Value
+function unfoldcore(e::ExportEnv, v::Value)::Value
     u = unfold(e, v)
     isnone(u) && error("unfold of a constant without a definition")
     whnfcore(e, u)

@@ -306,20 +306,29 @@ end
     end
     return 0
 end
-# Return the caller's explicit failure value when a field check fails.
-macro requirefield(condition, failure)
-    return :(if !$(esc(condition))
-        return $(esc(failure))
-    end)
+# Read an index followed by a fixed token, or return the caller's failure value.
+macro indexbefore(base, offset, token, failure)
+    return quote
+        local b = $(esc(base))
+        local p = $(esc(offset))
+        local value, i = index(b, p)
+        if i == 0
+            return $(esc(failure))
+        end
+        local t = $(esc(token))
+        if !hastoken(b, i, t)
+            return $(esc(failure))
+        end
+        (value, i + t.len)
+    end
 end
 
 # The values `A,"fn":F,"ie":` after `"arg":` and the offset after them, or zeros.
 function appfields(base::Ptr{UInt8}, p::Int)::NTuple{3, Int}
-    arg, i = index(base, p)
-    @requirefield((i != 0 && hastoken(base, i, T_FN)), (0, 0, 0))
-    fn, i = index(base, i + T_FN.len)
-    @requirefield((i != 0 && hastoken(base, i, T_IE)), (0, 0, 0))
-    return (arg, fn, i + T_IE.len)
+    failure = (0, 0, 0)
+    arg, i = @indexbefore(base, p, T_FN, failure)
+    fn, i = @indexbefore(base, i, T_IE, failure)
+    return (arg, fn, i)
 end
 @inline function fastapp!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     if !(hastoken(base, p, T_APP))
@@ -358,13 +367,14 @@ function binderkind(base::Ptr{UInt8}, p::Int)::Int
 end
 # Match `<binderInfo>","body":B,"name":N,"type":T` and return (B, N, T, offset after).
 @inline function binderfields(base::Ptr{UInt8}, p::Int)::NTuple{4, Int}
+    failure = (0, 0, 0, 0)
     i = binderkind(base, p)
-    @requirefield(i != 0, (0, 0, 0, 0))
-    body, i = index(base, i)
-    @requirefield((i != 0 && hastoken(base, i, T_NAME)), (0, 0, 0, 0))
-    name, i = index(base, i + T_NAME.len)
-    @requirefield((i != 0 && hastoken(base, i, T_TYPE)), (0, 0, 0, 0))
-    type, i = index(base, i + T_TYPE.len)
+    if i == 0
+        return failure
+    end
+    body, i = @indexbefore(base, i, T_NAME, failure)
+    name, i = @indexbefore(base, i, T_TYPE, failure)
+    type, i = index(base, i)
     return (body, name, type, i)
 end
 @inline function pushbinder!(e::ExportEnv, tag::TermTag, id::Int, name::Int, type::Int, body::Int)::Bool
@@ -447,26 +457,27 @@ function nondepend(base::Ptr{UInt8}, i::Int)::Int
 end
 # Match `B,"name":N,"nondep":false,"type":T,"value":V` and return its values and the offset after.
 function letfields(base::Ptr{UInt8}, p::Int)::NTuple{5, Int}
-    body, i = index(base, p)
-    @requirefield((i != 0 && hastoken(base, i, T_NAME)), (0, 0, 0, 0, 0))
-    name, i = index(base, i + T_NAME.len)
-    @requirefield(i != 0, (0, 0, 0, 0, 0))
+    failure = (0, 0, 0, 0, 0)
+    body, i = @indexbefore(base, p, T_NAME, failure)
+    name, i = index(base, i)
+    if i == 0
+        return failure
+    end
     i = nondepend(base, i)
-    @requirefield(i != 0, (0, 0, 0, 0, 0))
-    type, i = index(base, i)
-    @requirefield((i != 0 && hastoken(base, i, T_VALUE)), (0, 0, 0, 0, 0))
-    value, i = index(base, i + T_VALUE.len)
+    if i == 0
+        return failure
+    end
+    type, i = @indexbefore(base, i, T_VALUE, failure)
+    value, i = index(base, i)
     return (body, name, type, value, i)
 end
 # The rest of `{"ie":I,"proj":{"idx":N,"struct":S,"typeName":T}}` after the index.
 # The values `N,"struct":S,"typeName":T}}` after `"idx":` and the offset after `}}`, or zeros.
 function projfields(base::Ptr{UInt8}, p::Int)::NTuple{4, Int}
-    idx, j = index(base, p)
-    @requirefield((j != 0 && hastoken(base, j, T_STRUCT)), (0, 0, 0, 0))
-    source, j = index(base, j + T_STRUCT.len)
-    @requirefield((j != 0 && hastoken(base, j, T_TYPENAME)), (0, 0, 0, 0))
-    typename, j = index(base, j + T_TYPENAME.len)
-    @requirefield((j != 0 && hastoken(base, j, T_END2)), (0, 0, 0, 0))
+    failure = (0, 0, 0, 0)
+    idx, j = @indexbefore(base, p, T_STRUCT, failure)
+    source, j = @indexbefore(base, j, T_TYPENAME, failure)
+    typename, j = @indexbefore(base, j, T_END2, failure)
     return (idx, source, typename, j)
 end
 function fastproj!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
@@ -481,7 +492,7 @@ function fastproj!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
         return 0
     end
     addnode!(e, id, Node(Proj, e.names[typename + 1], Int32(idx), Int32(source + 1)))
-    return j + T_END2.len
+    return j
 end
 function fastie!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     if !(hastoken(base, p, T_IE_OPEN))

@@ -216,19 +216,21 @@ function trim(e::ExportEnv, env::Env, id::Int32)::Env
     if f.support > 64
         return env
     end
-    # A complete mask is one run of ones starting at slot zero, including all 64 bits.
-    if iszero(f.mask & (f.mask + UInt64(1))) && envsize(e, env) == f.support
+    if completemask(f.mask) && envsize(e, env) == f.support
         return env
     end
     return trimmed(e, env, f.mask)
 end
+# A complete mask is one run of ones starting at slot zero, including all 64 bits.
+completemask(mask::UInt64)::Bool = iszero(mask & (mask + UInt64(1)))
 # `env` restricted to the slots named by `mask`, whose highest bit is the
 # deepest slot read. Each suffix is memoized, so siblings share their tails.
 function trimmed(e::ExportEnv, env::Env, mask::UInt64)::Env
     node = envrec(e, env)
-    rest = mask >> 1
-    if rest == 0
+    if mask <= 1
         return trimlast(e, env, node, mask)
+    elseif completemask(mask) && envsize(node) == count_ones(mask)
+        return env
     end
     key = TrimKey(env, mask)
     h = keyhash(key)
@@ -239,7 +241,7 @@ function trimmed(e::ExportEnv, env::Env, mask::UInt64)::Env
     if isempty(node.tail)
         reject("free de Bruijn index")
     end
-    inner = trimmed(e, node.tail, rest)
+    inner = trimmed(e, node.tail, mask >> 1)
     r = (inner == node.tail && isodd(mask)) ? env : pushenv(e, inner, isodd(mask) ? node.head : UNUSED)
     return putenv!(e, Val(:trims), key, h, r)
 end

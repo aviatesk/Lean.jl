@@ -1245,6 +1245,69 @@ function applyall(e, head, args...)
     return head
 end
 
+@testset "cached nested application congruence" begin
+    e = skipenv()
+    prop = K.mksort(e, K.ZERO)
+    p = K.mkvar(e, 1, prop)
+    cod = addnode!(e, K.Bound, 1)
+    env = K.pushenv(e, K.EMPTY, p)
+    pi = K.mkbinder(e, true, false, cod, p, env, K.IDSUB)
+    f = K.mkvar(e, 2, pi)
+    x, y = K.mkvar(e, 3, p), K.mkvar(e, 4, p)
+    left, right = K.applyval(e, f, x), K.applyval(e, f, y)
+    nestedleft, nestedright = K.applyval(e, f, K.applyval(e, f, left)), K.applyval(e, f, K.applyval(e, f, right))
+    e.samefuel = K.SAME_FUEL
+    @test !K.sameconversion(e, nestedleft, nestedright)
+    @test K.defeq(e, left, right)
+    e.samefuel = K.SAME_FUEL
+    @test !K.same(e, nestedleft, nestedright)
+    e.samefuel = K.SAME_FUEL
+    @test K.sameconversion(e, nestedleft, nestedright)
+    @test K.defeq(e, nestedleft, nestedright)
+
+    # Every distinct cached argument consumes a visit, as does the outer spine.
+    n = 3
+    cursor = addnode!(e, K.Bound, n)
+    for depth in (n - 1):-1:0
+        cursor = addnode!(e, K.Pi, addnode!(e, K.Bound, depth), cursor)
+    end
+    wide = K.mkvar(e, 5, K.evaluate(e, cursor, env, K.IDSUB))
+    a, b = wide, wide
+    for i in 1:n
+        l = K.applyval(e, f, K.mkvar(e, 2i + 10, p))
+        r = K.applyval(e, f, K.mkvar(e, 2i + 11, p))
+        @test K.defeq(e, l, r)
+        a, b = K.applyval(e, a, l), K.applyval(e, b, r)
+    end
+    e.samefuel = n
+    @test !K.sameconversion(e, a, b)
+    e.samefuel = n + 1
+    @test K.sameconversion(e, a, b)
+    @test e.samefuel == 0
+end
+
+@testset "negative application verdict falls back to structural comparison" begin
+    e = skipenv()
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
+    arrow = addnode!(e, K.Pi, type, type)
+    body = addnode!(e, K.Lam, type, addnode!(e, K.Bound, 0))
+    f, alias = Int32(2), Int32(3)
+    e.declarations[f] = K.Declaration(e.paramsid, arrow, body, 1)
+    e.declarations[alias] = K.Declaration(e.paramsid, type, prop, 1)
+    head = K.mkconst(e, f, K.NOLEVELS)
+    left = K.applyval(e, head, K.mkconst(e, alias, K.NOLEVELS))
+    bad = K.applyval(e, head, K.mksort(e, one))
+    @test !K.defeq(e, left, bad)
+    e.samefuel = K.SAME_FUEL
+    @test !K.same(e, left, bad)
+    remaining = e.samefuel
+    e.samefuel = K.SAME_FUEL
+    @test !K.sameconversionarg(e, left, bad)
+    @test e.samefuel == remaining
+end
+
 @testset "conversion with cached reducts" begin
     e = skipenv()
     prop = addnode!(e, K.SortTerm, K.ZERO)
@@ -1281,6 +1344,45 @@ end
     @test K.defeq(e, right, left)
     e.fuel = 1
     @test_throws K.ProbeExhausted K.defeq(e, left, right)
+end
+
+@testset "cached unary reduct congruence" begin
+    e = skipenv()
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
+    arrow = addnode!(e, K.Pi, type, type)
+    body = addnode!(e, K.Lam, type, addnode!(e, K.Bound, 0))
+    f, g, alias = Int32(2), Int32(3), Int32(4)
+    e.declarations[f] = K.Declaration(e.paramsid, arrow, body, 1)
+    e.declarations[g] = K.Declaration(e.paramsid, arrow, 0)
+    e.declarations[alias] = K.Declaration(e.paramsid, type, prop, 1)
+    F, G, A = (K.mkconst(e, n, K.NOLEVELS) for n in (f, g, alias))
+    p = K.mksort(e, K.ZERO)
+    other = K.evaluate(e, addnode!(e, K.Pi, prop, prop), K.EMPTY, K.IDSUB)
+    x, y, z = (K.applyval(e, F, v) for v in (A, p, other))
+    left, right, bad = (K.applyval(e, F, K.applyval(e, G, v)) for v in (x, y, z))
+    @test K.whnf(e, x) == K.whnf(e, y)
+    @test K.whnf(e, x) != K.whnf(e, z)
+    wl, wr, wb = (K.whnf(e, v) for v in (left, right, bad))
+    @test wl != wr
+    @test wl != wb
+    @test K.cachedunary(e, left, right)
+    @test !K.cachedunary(e, left, bad)
+    e.nomemo = true
+    fuel = e.fuel
+    @test K.probeargs(e, left, right)
+    @test e.fuel == fuel
+    @test K.defeq(e, left, right)
+    @test K.defeq(e, right, left)
+    @test !K.defeq(e, left, bad)
+    @test !K.defeq(e, bad, left)
+    # An enclosing probe must charge its own comparison rather than reuse
+    # the unbounded shortcut.
+    e.alpha = true
+    e.probefuel = 1
+    e.fuel = 1
+    @test_throws K.ProbeExhausted K.probeargs(e, left, right)
 end
 
 @testset "probe backoff and staged fuel" begin
@@ -1661,6 +1763,30 @@ end
     # Both skip links are empty, but only one chain has a nonempty tail.
     @test !K.agree(e, scope(a), scope(b, c), mask)
     @test K.agree(e, scope(a), scope(b), mask)
+end
+
+@testset "trimming sparse prefixes and dense suffixes" begin
+    e = skipenv()
+    sort = K.mksort(e, K.ZERO)
+    values = [K.mkvar(e, i, sort) for i in 1:65]
+    function scope(count)
+        return foldr((value, tail) -> K.pushenv(e, tail, value), values[1:count]; init = K.EMPTY)
+    end
+    for width in (5, 64), prefix in (0, 1, 2)
+        full = typemax(UInt64) >> (64 - width)
+        mask = full & ~((UInt64(1) << prefix) - UInt64(1))
+        exact = scope(width)
+        result = K.trimmed(e, exact, mask)
+        @test K.envsize(e, result) == width
+        for i in 0:(width - 1)
+            @test K.envget(e, result, i) == (i < prefix ? K.UNUSED : values[i + 1])
+        end
+        @test K.trimmed(e, scope(width + 1), mask) == result
+        @test_throws K.Verdict K.trimmed(e, scope(width - 1), mask)
+        if prefix == 0
+            @test result == exact
+        end
+    end
 end
 
 @testset "deep sparse environment agreement" begin

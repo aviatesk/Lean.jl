@@ -17,7 +17,7 @@ orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) :
     end
     tick!(e)
     e.samefuel = SAME_FUEL
-    r = same(e, t, s) || defeqcore(e, t, s)
+    r = sameconversion(e, t, s) || defeqcore(e, t, s)
     keep = r || !islambda(e, t) && !islambda(e, s)
     if keep && !e.nomemo
         putflag!(e, Val(:verdicts), key, h, r)
@@ -43,6 +43,34 @@ end
 # Numerals of either representation with the same number.
 @noinline samenat(e::ExportEnv, a::Value, b::Value) = isnat(e, a) && isnat(e, b) && natval(e, a) == natval(e, b)
 
+# Conversion can reuse positive verdicts for nested application arguments;
+# structural-only callers continue to use `same`.
+function sameconversion(e::ExportEnv, a::Value, b::Value)::Bool
+    if e.samefuel <= 0
+        return false
+    end
+    ra, rb = rec(e, a), rec(e, b)
+    if ra.kind != KAPP || rb.kind != KAPP
+        return same(e, a, b)
+    end
+    e.samefuel -= 1
+    return @samespine(e, ra, rb, true)
+end
+function sameconversionarg(e::ExportEnv, a::Value, b::Value)::Bool
+    if !(isapp(e, a) && isapp(e, b))
+        return same(e, a, b)
+    end
+    if e.samefuel <= 0
+        return false
+    end
+    key = orderedpair(a, b)
+    if getflag(e, Val(:verdicts), key, keyhash(key)) == 1
+        e.samefuel -= 1
+        return true
+    end
+    return sameconversion(e, a, b)
+end
+
 # Bounded structural equality. False means unknown.
 function same(e::ExportEnv, a::Value, b::Value)::Bool
     if a == b
@@ -61,7 +89,7 @@ function same(e::ExportEnv, a::Value, b::Value)::Bool
 end
 function samekind(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
     if k == KAPP
-        return @samespine(e, ra, rb)
+        return @samespine(e, ra, rb, false)
     end
     if k == KCONST
         return sameconst(e, ra, rb)
@@ -111,6 +139,20 @@ function cachedwhnfequal(e::ExportEnv, t::Value, s::Value)::Bool
     end
     a, b = getwhnf(e, t), getwhnf(e, s)
     return !isnone(a) && (a == s || a == b) || !isnone(b) && b == t
+end
+# Cached reducts are definitionally equal to their inputs. If they are unary
+# applications of the identical head, equal arguments prove equality by
+# congruence. Only cached positive matches count; all other cases fall back.
+function cachedunary(e::ExportEnv, t::Value, s::Value)::Bool
+    a, b = getwhnf(e, t), getwhnf(e, s)
+    if isnone(a) || isnone(b) || !(isapp(e, a) && isapp(e, b))
+        return false
+    end
+    if nargs(e, a) != 1 || nargs(e, b) != 1 || apphead(e, a) != apphead(e, b)
+        return false
+    end
+    x, y = argument(e, a, 1), argument(e, b, 1)
+    return x == y || cachedwhnfequal(e, x, y)
 end
 
 function defeqcore(e::ExportEnv, t::Value, s::Value)::Bool
@@ -487,6 +529,8 @@ function probeargs(e::ExportEnv, t::Value, s::Value)::Bool
     end
     if e.probefuel >= 0
         return @argseq(e, t, s)
+    elseif cachedunary(e, t, s)
+        return true
     end
     if e.fuel > 1 && probeskipped(e, constname(e, apphead(e, t))) && boundedunfoldcompare(e, t, s)
         return true

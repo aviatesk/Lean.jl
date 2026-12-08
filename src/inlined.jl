@@ -247,15 +247,15 @@ end
     return sameheads(e, apphead(e, t), apphead(e, s)) && @argseq(e, t, s)
 end
 
-# Structural comparison does not grow the store, so the argument pool stays valid.
-@cycleinline function samespine(e::ExportEnv, a::Rec, b::Rec)::Bool
+# Neither comparison grows the store; only conversion reuses nested positive verdicts.
+@cycleinline function samespine(e::ExportEnv, a::Rec, b::Rec, conversion::Bool)::Bool
     if !(a.c == b.c && same(e, Value(a.a), Value(b.a)))
         return false
     end
     for i in 1:(a.c)
         args = e.store.args
         x, y = @inbounds args[a.b + i], args[b.b + i]
-        if !(x == y || same(e, x, y))
+        if x != y && !(conversion ? sameconversionarg(e, x, y) : same(e, x, y))
             return false
         end
     end

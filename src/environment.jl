@@ -368,7 +368,7 @@ end
 function ListTable()
     return ListTable(zeros(Int32, 1 << 8))
 end
-function listhash(list::Vector{Int32})::UInt64
+function listhash(list::Union{Vector{Int32}, Tuple{Int32}})::UInt64
     h = UInt64(length(list)) * 0x9e3779b97f4a7c15
     for x in list
         h = (h ⊻ (x % UInt32)) * 0xff51afd7ed558ccd
@@ -376,7 +376,7 @@ function listhash(list::Vector{Int32})::UInt64
     end
     return h
 end
-function samelist(a::Vector{Int32}, b::Vector{Int32})::Bool
+function samelist(a::Vector{Int32}, b::Union{Vector{Int32}, Tuple{Int32}})::Bool
     if !(length(a) == length(b))
         return false
     end
@@ -387,9 +387,9 @@ function samelist(a::Vector{Int32}, b::Vector{Int32})::Bool
     end
     return true
 end
-# The identifier of `list`; a copy is added to `lists` when it is new, so callers
-# may pass a scratch buffer.
-function internlist!(t::ListTable, lists::Vector{Vector{Int32}}, list::Vector{Int32})::Int32
+# The identifier of `list`; a vector copy is added when it is new, so callers
+# may pass a scratch buffer or a singleton tuple.
+function internlist!(t::ListTable, lists::Vector{Vector{Int32}}, list::Union{Vector{Int32}, Tuple{Int32}})::Int32
     if isempty(list)
         return Int32(1)
     end
@@ -407,8 +407,13 @@ function internlist!(t::ListTable, lists::Vector{Vector{Int32}}, list::Vector{In
         i = (i & mask) + 1
     end
 end
-@noinline function newlist!(t::ListTable, lists::Vector{Vector{Int32}}, list::Vector{Int32}, slot::Int)::Int32
-    push!(lists, copy(list))
+@noinline function newlist!(
+    t::ListTable,
+    lists::Vector{Vector{Int32}},
+    list::Union{Vector{Int32}, Tuple{Int32}},
+    slot::Int,
+)::Int32
+    push!(lists, collect(list))
     id = Int32(length(lists))
     t.slots[slot] = id
     if 2 * length(lists) > length(t.slots)

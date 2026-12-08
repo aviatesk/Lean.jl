@@ -58,10 +58,17 @@ function agree(e::ExportEnv, a::Env, b::Env, mask::UInt64)::Bool
             return false
         end
         ra, rb = (@inbounds envs[ordinal(a)]), (@inbounds envs[ordinal(b)])
-        if isodd(mask) && ra.head != rb.head
+        if mask & 3 == 0
+            # A shared tail implies a shared skip link, including two empty tails.
+            if xor(isempty(ra.tail), isempty(rb.tail))
+                return false
+            end
+            a, b, mask = ra.skip, rb.skip, mask >> 2
+        elseif isodd(mask) && ra.head != rb.head
             return false
+        else
+            a, b, mask = ra.tail, rb.tail, mask >> 1
         end
-        a, b, mask = ra.tail, rb.tail, mask >> 1
     end
     return true
 end

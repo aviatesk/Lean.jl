@@ -83,6 +83,10 @@ function instantiate(e::ExportEnv, levels::Int32, sub::Int32)::Int32
 end
 function instantiatelist(e::ExportEnv, levels::Int32, sub::Int32)::Int32
     list = levellist(e, levels)
+    if length(list) == 1
+        level = instantiate(e.universes, list[1], e.substs[sub])
+        return level == list[1] ? levels : internlist!(e.argids, e.arguments, (level,))
+    end
     if !(any(l -> e.universes.hasparams[l], list))
         return levels
     end
@@ -713,12 +717,28 @@ end
     args = e.store.args
     return sameargs(args, r.b + 1, args, base + 1, k) && sameargs(args, r.b + k + 1, src, i, hi - i + 1)
 end
+# Compare pairs as raw bits; the 64-bit loads require only Value's 4-byte alignment.
+const ARG_PAIR_EQUAL_IR = """
+    %a = load i64, ptr %0, align 4
+    %b = load i64, ptr %1, align 4
+    %eq = icmp eq i64 %a, %b
+    %result = zext i1 %eq to i8
+    ret i8 %result
+    """
 # Whether `n` values from `a` at `ai` equal those from `b` at `bi`.
 @inline function sameargs(a, ai::Int, b, bi::Int, n::Int)::Bool
-    for j in 0:(n - 1)
-        if @inbounds a[ai + j] != b[bi + j]
+    j = 0
+    GC.@preserve a b while j + 1 < n
+        pa = pointer(a, ai + j)
+        pb = pointer(b, bi + j)
+        equal = Base.llvmcall(ARG_PAIR_EQUAL_IR, Bool, Tuple{Ptr{Value}, Ptr{Value}}, pa, pb)
+        if !(equal)
             return false
         end
+        j += 2
+    end
+    if j < n && (@inbounds a[ai + j] != b[bi + j])
+        return false
     end
     return true
 end

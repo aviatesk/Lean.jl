@@ -1612,6 +1612,19 @@ end
     @test K.envget(e, env, 42) == locals[end - 42]
 end
 
+@testset "environment agreement skips unread slots" begin
+    e = skipenv()
+    sort = K.mksort(e, K.ZERO)
+    a, b, c, d = (K.mkvar(e, i, sort) for i in 1:4)
+    scope(xs...) = foldr((value, tail) -> K.pushenv(e, tail, value), xs; init = K.EMPTY)
+    mask = UInt64(0b100)
+    @test K.agree(e, scope(a, b, c), scope(b, d, c), mask)
+    @test !K.agree(e, scope(a, b, c), scope(b, d, a), mask)
+    # Both skip links are empty, but only one chain has a nonempty tail.
+    @test !K.agree(e, scope(a), scope(b, c), mask)
+    @test K.agree(e, scope(a), scope(b), mask)
+end
+
 @testset "deep sparse environment agreement" begin
     e = skipenv()
     prop = addnode!(e, K.SortTerm, K.ZERO)

@@ -282,8 +282,10 @@ end
 # same way as the corresponding expression facts.
 function pushdenseapp!(e::ExportEnv, fn::Int, arg::Int)
     f, a = Int32(fn + 1), Int32(arg + 1)
-    fnode, anode = @inbounds e.nodes[f], e.nodes[a]
-    ff, af = @inbounds e.facts[f], e.facts[a]
+    @inbounds begin
+        fnode, anode = e.nodes[f], e.nodes[a]
+        ff, af = e.facts[f], e.facts[a]
+    end
     facts = ExprFacts(ff.mask | af.mask, max(ff.support, af.support), ff.leveldependent | af.leveldependent)
     spine = min(shortspinelength(fnode) + 0x01, SPINE_LIMIT)
     closed = fnode.flags & anode.flags & CLOSED
@@ -304,16 +306,19 @@ end
     end
     return 0
 end
+# Return the caller's explicit failure value when a field check fails.
+macro requirefield(condition, failure)
+    return :(if !$(esc(condition))
+        return $(esc(failure))
+    end)
+end
+
 # The values `A,"fn":F,"ie":` after `"arg":` and the offset after them, or zeros.
 function appfields(base::Ptr{UInt8}, p::Int)::NTuple{3, Int}
     arg, i = index(base, p)
-    if !(i != 0 && hastoken(base, i, T_FN))
-        return (0, 0, 0)
-    end
+    @requirefield((i != 0 && hastoken(base, i, T_FN)), (0, 0, 0))
     fn, i = index(base, i + T_FN.len)
-    if !(i != 0 && hastoken(base, i, T_IE))
-        return (0, 0, 0)
-    end
+    @requirefield((i != 0 && hastoken(base, i, T_IE)), (0, 0, 0))
     return (arg, fn, i + T_IE.len)
 end
 @inline function fastapp!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
@@ -354,17 +359,11 @@ end
 # Match `<binderInfo>","body":B,"name":N,"type":T` and return (B, N, T, offset after).
 @inline function binderfields(base::Ptr{UInt8}, p::Int)::NTuple{4, Int}
     i = binderkind(base, p)
-    if i == 0
-        return (0, 0, 0, 0)
-    end
+    @requirefield(i != 0, (0, 0, 0, 0))
     body, i = index(base, i)
-    if !(i != 0 && hastoken(base, i, T_NAME))
-        return (0, 0, 0, 0)
-    end
+    @requirefield((i != 0 && hastoken(base, i, T_NAME)), (0, 0, 0, 0))
     name, i = index(base, i + T_NAME.len)
-    if !(i != 0 && hastoken(base, i, T_TYPE))
-        return (0, 0, 0, 0)
-    end
+    @requirefield((i != 0 && hastoken(base, i, T_TYPE)), (0, 0, 0, 0))
     type, i = index(base, i + T_TYPE.len)
     return (body, name, type, i)
 end
@@ -449,21 +448,13 @@ end
 # Match `B,"name":N,"nondep":false,"type":T,"value":V` and return its values and the offset after.
 function letfields(base::Ptr{UInt8}, p::Int)::NTuple{5, Int}
     body, i = index(base, p)
-    if !(i != 0 && hastoken(base, i, T_NAME))
-        return (0, 0, 0, 0, 0)
-    end
+    @requirefield((i != 0 && hastoken(base, i, T_NAME)), (0, 0, 0, 0, 0))
     name, i = index(base, i + T_NAME.len)
-    if !(i != 0)
-        return (0, 0, 0, 0, 0)
-    end
+    @requirefield(i != 0, (0, 0, 0, 0, 0))
     i = nondepend(base, i)
-    if !(i != 0)
-        return (0, 0, 0, 0, 0)
-    end
+    @requirefield(i != 0, (0, 0, 0, 0, 0))
     type, i = index(base, i)
-    if !(i != 0 && hastoken(base, i, T_VALUE))
-        return (0, 0, 0, 0, 0)
-    end
+    @requirefield((i != 0 && hastoken(base, i, T_VALUE)), (0, 0, 0, 0, 0))
     value, i = index(base, i + T_VALUE.len)
     return (body, name, type, value, i)
 end
@@ -471,17 +462,11 @@ end
 # The values `N,"struct":S,"typeName":T}}` after `"idx":` and the offset after `}}`, or zeros.
 function projfields(base::Ptr{UInt8}, p::Int)::NTuple{4, Int}
     idx, j = index(base, p)
-    if !(j != 0 && hastoken(base, j, T_STRUCT))
-        return (0, 0, 0, 0)
-    end
+    @requirefield((j != 0 && hastoken(base, j, T_STRUCT)), (0, 0, 0, 0))
     source, j = index(base, j + T_STRUCT.len)
-    if !(j != 0 && hastoken(base, j, T_TYPENAME))
-        return (0, 0, 0, 0)
-    end
+    @requirefield((j != 0 && hastoken(base, j, T_TYPENAME)), (0, 0, 0, 0))
     typename, j = index(base, j + T_TYPENAME.len)
-    if !(j != 0 && hastoken(base, j, T_END2))
-        return (0, 0, 0, 0)
-    end
+    @requirefield((j != 0 && hastoken(base, j, T_END2)), (0, 0, 0, 0))
     return (idx, source, typename, j)
 end
 function fastproj!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int

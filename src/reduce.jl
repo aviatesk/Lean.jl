@@ -5,6 +5,23 @@
 # Raised when a bounded probe runs out of steps; the probe answers false.
 struct ProbeExhausted <: Exception end
 
+# Run a probe with its own budget while charging consumed steps to its caller.
+macro boundedprobe(env, budget, credit, body)
+    quote
+        local probeenv = $(esc(env))
+        local outer, depth, savedcredit = probeenv.fuel, probeenv.depth, probeenv.probefuel
+        local probebudget = $(esc(budget))
+        local probecredit = $(esc(credit))
+        probeenv.fuel, probeenv.probefuel = probebudget, probecredit
+        try
+            $(esc(body))
+        finally
+            probeenv.fuel = outer - (probebudget - probeenv.fuel)
+            probeenv.probefuel, probeenv.depth = savedcredit, depth
+        end
+    end
+end
+
 function tick!(e::ExportEnv)
     e.fuel -= 1
     if !(e.fuel > 0)
@@ -193,22 +210,18 @@ function boundedwhnf(e::ExportEnv, m::Value, limit::Int = PROBE_BUDGET; optional
     return boundedwhnfwork(e, m, limit, optional)
 end
 function boundedwhnfwork(e::ExportEnv, m::Value, limit::Int, optional::Bool)::Value
-    outer, depth, probe = e.fuel, e.depth, e.probefuel
     stack, exprs = length(e.stack), length(e.exprstack)
-    budget = min(outer - 1, limit)
-    e.fuel, e.probefuel = budget, probe >= 0 ? probe : outer
-    try
-        whnf(e, m)
-    catch err
-        if !(err isa ProbeExhausted || optional && err isa Verdict && err.code == 2)
-            rethrow()
+    @boundedprobe e min(e.fuel - 1, limit) (e.probefuel >= 0 ? e.probefuel : e.fuel) begin
+        try
+            whnf(e, m)
+        catch err
+            if !(err isa ProbeExhausted || optional && err isa Verdict && err.code == 2)
+                rethrow()
+            end
+            truncate!(e.stack, stack)
+            truncate!(e.exprstack, exprs)
+            NONE
         end
-        truncate!(e.stack, stack)
-        truncate!(e.exprstack, exprs)
-        NONE
-    finally
-        e.fuel = outer - (budget - e.fuel)
-        e.probefuel, e.depth = probe, depth
     end
 end
 # Literals and structure values become constructor applications.

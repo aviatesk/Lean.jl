@@ -398,23 +398,23 @@ end
 function projectionprobe(e::ExportEnv, t::Value, s::Value)::Bool
     # Reserve the enclosing probe's remaining steps for its original
     # congruence comparison if projection reduction cannot settle the pair.
-    outer, credit, depth, alpha, itehead = e.fuel, e.probefuel, e.depth, e.alpha, e.itehead
+    credit, alpha, itehead = e.probefuel, e.alpha, e.itehead
     stack, exprs = length(e.stack), length(e.exprstack)
-    budget = min(outer - 1, 512)
-    e.fuel, e.probefuel, e.alpha = budget, min(credit - 1, 8), projectionalpha(alpha, credit)
-    e.itehead = e.alpha ? e.ite[1] : Int32(0)
-    try
-        return projectioncompare(e, t, s)
-    catch err
-        if !(err isa ProbeExhausted)
-            rethrow()
+    return @boundedprobe e min(e.fuel - 1, 512) min(credit - 1, 8) begin
+        e.alpha = projectionalpha(alpha, credit)
+        e.itehead = e.alpha ? e.ite[1] : Int32(0)
+        try
+            projectioncompare(e, t, s)
+        catch err
+            if !(err isa ProbeExhausted)
+                rethrow()
+            end
+            truncate!(e.stack, stack)
+            truncate!(e.exprstack, exprs)
+            false
+        finally
+            e.alpha, e.itehead = alpha, itehead
         end
-        truncate!(e.stack, stack)
-        truncate!(e.exprstack, exprs)
-        return false
-    finally
-        e.fuel = outer - (budget - e.fuel)
-        e.probefuel, e.depth, e.alpha, e.itehead = credit, depth, alpha, itehead
     end
 end
 function projectioncompare(e::ExportEnv, t::Value, s::Value)::Bool
@@ -490,22 +490,18 @@ end
 # A learned penalty changes the order, not whether congruence is attempted.
 # Bound unfolding so a skipped probe cannot consume the enclosing check's fuel.
 function boundedunfoldcompare(e::ExportEnv, t::Value, s::Value)::Bool
-    outer, depth, credit = e.fuel, e.depth, e.probefuel
     stack, exprs = length(e.stack), length(e.exprstack)
-    budget = min(outer ÷ 2, PROBE_BUDGET)
-    e.fuel, e.probefuel = budget, outer
-    try
-        return defeqreduced(e, t, s)
-    catch err
-        truncate!(e.stack, stack)
-        truncate!(e.exprstack, exprs)
-        if !(err isa ProbeExhausted)
-            rethrow()
+    return @boundedprobe e min(e.fuel ÷ 2, PROBE_BUDGET) e.fuel begin
+        try
+            defeqreduced(e, t, s)
+        catch err
+            truncate!(e.stack, stack)
+            truncate!(e.exprstack, exprs)
+            if !(err isa ProbeExhausted)
+                rethrow()
+            end
+            false
         end
-        return false
-    finally
-        e.fuel = outer - (budget - e.fuel)
-        e.probefuel, e.depth = credit, depth
     end
 end
 
@@ -553,22 +549,18 @@ function probeattempt(e::ExportEnv, t::Value, s::Value)::Int
     return probeattemptbounded(e, t, s)
 end
 function probeattemptbounded(e::ExportEnv, t::Value, s::Value)::Int
-    outer, depth, credit = e.fuel, e.depth, e.probefuel
     stack, exprs = length(e.stack), length(e.exprstack)
-    budget = min(outer - 1, PROBE_BUDGET)
-    e.fuel, e.probefuel = budget, outer
-    try
-        return answer(@argseq(e, t, s))
-    catch err
-        truncate!(e.stack, stack)
-        truncate!(e.exprstack, exprs)
-        if !(err isa ProbeExhausted)
-            rethrow()
+    return @boundedprobe e min(e.fuel - 1, PROBE_BUDGET) e.fuel begin
+        try
+            answer(@argseq(e, t, s))
+        catch err
+            truncate!(e.stack, stack)
+            truncate!(e.exprstack, exprs)
+            if !(err isa ProbeExhausted)
+                rethrow()
+            end
+            -1
         end
-        return -1
-    finally
-        e.fuel = outer - (budget - e.fuel)
-        e.probefuel, e.depth = credit, depth
     end
 end
 # Only the first arguments can be skipped; the mask is stored shifted left beside a presence bit.

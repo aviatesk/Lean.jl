@@ -27,4 +27,6 @@ function runworkload()
 end
 if ccall(:jl_generating_output, Cint, ()) == 1
     runworkload()
+    # The fixture runs do not cover the successor-stopping WHNF specialization.
+    precompile(whnfloop, (ExportEnv, Value, Val{true}))
 end

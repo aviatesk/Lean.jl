@@ -463,6 +463,25 @@ end
     end
     return NONE
 end
+# Evaluate the spine without its optional shortcut, then apply its head.
+@cycleinline function evalspinerun(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, base::Int, len)::Value
+    k = len < SPINE_LIMIT ? Int(len) : longspinelength(e, n)
+    reserve!(e, Val(:stack), k)
+    e.stack.top = base + k
+    for i in k:-1:1
+        x = iszero(n.c) ? @evaluate(e, n.b, env, sub) : envget(e, env, n.c - Int32(1))
+        @inbounds e.stack.items[base + i] = x
+        id = n.a
+        n = @inbounds e.nodes[id]
+    end
+    result = if n.tag == ConstTerm
+        extendspine(e, evalconsthead(e, id, n, sub), nothing, nothing, base + 1, base + k)
+    else
+        apply(e, @evaluate(e, id, env, sub, n), ONSTACK, base + 1, base + k)
+    end
+    truncate!(e.stack, base)
+    return result
+end
 # Evaluate the arguments outermost first, each into its source position.
 @noinline function evalspine(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
     base = e.stack.top
@@ -474,27 +493,9 @@ end
             return r
         end
     end
-    k = len < SPINE_LIMIT ? Int(len) : longspinelength(e, n)
-    reserve!(e, Val(:stack), k)
-    e.stack.top = base + k
-    for i in k:-1:1
-        @inbounds e.stack.items[base + i] = iszero(n.c) ? @evaluate(e, n.b, env, sub) : envget(e, env, n.c - Int32(1))
-        id = n.a
-        n = @inbounds e.nodes[id]
-    end
-    return @inline evalspinehead(e, id, n, env, sub, base, k)
+    return @evalspinerun(e, id, n, env, sub, base, len)
 end
 
-# Apply the spine head to the `k` evaluated arguments above `base`, then pop them.
-@inline function evalspinehead(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, base::Int, k::Int)::Value
-    result = if n.tag == ConstTerm
-        extendspine(e, evalconsthead(e, id, n, sub), nothing, nothing, base + 1, base + k)
-    else
-        apply(e, @evaluate(e, id, env, sub, n), ONSTACK, base + 1, base + k)
-    end
-    truncate!(e.stack, base)
-    return result
-end
 @noinline function longspinelength(e::ExportEnv, n::Node)::Int
     k = 0
     while n.tag == App
@@ -728,9 +729,28 @@ end
     return open
 end
 
+# Reuse an immutable pool range within the current store generation. Its
+# offsets survive pool growth, and clearing the store discards all its spines.
+@inline function poolspineargs(e::ExportEnv, r::Union{Nothing, Rec}, i::Int, hi::Int)
+    n = hi - i + 1
+    if !isnothing(r) && r.open
+        return i - 1, n, true
+    end
+    args = e.store.args
+    for j in i:hi
+        if isopen(e, @inbounds args[j])
+            return i - 1, n, true
+        end
+    end
+    return i - 1, n, false
+end
+
 # Reserve storage for the complete argument list and report its bounds and openness.
 @inline function storespineargs!(e::ExportEnv, r::Union{Nothing, Rec}, k::Int, pool, i::Int, hi::Int)
     k = isnothing(r) ? 0 : k
+    if pool === true && k == 0
+        return poolspineargs(e, r, i, hi)
+    end
     n = k + hi - i + 1
     base = pushargs!(e, n)
     args, src = e.store.args, argsource(e, pool)

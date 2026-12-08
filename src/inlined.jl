@@ -10,37 +10,36 @@ function evalopen(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
     key = nodeword(id, sub)
     h = scopehash(key)
     last = memoget(table(e, Val(:agrees)), key, h)
-    previous = Env(last >> 32)
-    if !iszero(last)
-        if previous == env
-            return Value(last % UInt32)
-        end
-        f = @inbounds e.facts[id]
-        if f.support <= 64 ? agree(e, previous, env, f.mask) : deepagree(e, previous, env, id, f)
-            scopeput!(table(e, Val(:agrees)), key, h, UInt64(word(env)) << 32 | (last & 0xffffffff))
-            return Value(last % UInt32)
-        end
+    if evalopenagrees(e, id, env, key, h, last)
+        return Value(last % UInt32)
     end
-    return evalopenstore(e, id, env, sub, key, h)
-end
-
-# No reusable scope: compute the application and remember this scope.
-@inline function evalopenstore(e::ExportEnv, id::Int32, env::Env, sub::Int32, key::UInt64, h::UInt64)::Value
     if isempty(env)
         reject("free de Bruijn index")
     end
-    v = evalopenmiss(e, id, env, sub)
+    v = if alphaactive(e)
+        evalopenalpha(e, id, env, sub)
+    else
+        tick!(e)
+        evalspine(e, id, env, sub)
+    end
     scopeput!(table(e, Val(:agrees)), key, h, UInt64(word(env)) << 32 | word(v))
     return v
 end
 
-# Compute an open application or reuse an exact canonical judgment.
-function evalopenmiss(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
-    if alphaactive(e)
-        return evalopenalpha(e, id, env, sub)
+@inline function evalopenagrees(e::ExportEnv, id::Int32, env::Env, key::UInt64, h::UInt64, last::UInt64)::Bool
+    if iszero(last)
+        return false
     end
-    tick!(e)
-    return evalspine(e, id, env, sub)
+    previous = Env(last >> 32)
+    if previous == env
+        return true
+    end
+    f = @inbounds e.facts[id]
+    if f.support <= 64 ? agree(e, previous, env, f.mask) : deepagree(e, previous, env, id, f)
+        scopeput!(table(e, Val(:agrees)), key, h, UInt64(word(env)) << 32 | (last & 0xffffffff))
+        return true
+    end
+    return false
 end
 @noinline function evalopenalpha(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
     known, alphakey, slot = alphalookup(e, id, env, sub, ALPHA_EVAL)

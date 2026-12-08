@@ -138,33 +138,43 @@ end
     end
     return inferleaf(e, n, sub, check)
 end
-# As in `evalopen`, a scope that agrees with the last one on every slot
-# the application reads has the same type.
-function inferopen(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
-    if isempty(env)
-        reject("free de Bruijn index")
-    end
-    # Expression IDs are positive Int32s, leaving their high bit for `check`.
-    key = nodeword(id, infersub(e, n, sub, check)) | (UInt64(check) << 63)
-    h = scopehash(key)
-    last = memoget(table(e, Val(:inferagrees)), key, h)
-    if !iszero(last) && agreesprevious(e, id, env, last)
-        return Value(last % UInt32)
-    end
+@cycleinline function inferopenmiss(
+    e::ExportEnv,
+    id::Int32,
+    n::Node,
+    env::Env,
+    sub::Int32,
+    check::Bool,
+    key::UInt64,
+    h::UInt64,
+)::Value
     v = alphaactive(e) ? inferopenalpha(e, id, n, env, sub, check) : @infernode(e, id, n, env, sub, check)
     if memoput!(table(e, Val(:inferagrees)), key, h, UInt64(word(env)) << 32 | word(v))
         growtable!(e, Val(:inferagrees))
     end
     return v
 end
-# The memoized scope (high half of `last`) agrees with `env` on every slot `id` reads.
-@inline function agreesprevious(e::ExportEnv, id::Int32, env::Env, last::UInt64)::Bool
-    previous = Env(last >> 32)
-    if previous == env
-        return true
+
+# As in `evalopen`, a scope that agrees with the last one on every slot
+# the application reads has the same type.
+function inferopen(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
+    if isempty(env)
+        reject("free de Bruijn index")
     end
-    f = @inbounds e.facts[id]
-    return f.support <= 64 ? agree(e, previous, env, f.mask) : deepagree(e, previous, env, id, f)
+    key = nodeword(id, infersub(e, n, sub, check)) | (UInt64(check) << 63)
+    h = scopehash(key)
+    last = memoget(table(e, Val(:inferagrees)), key, h)
+    if !iszero(last)
+        previous = Env(last >> 32)
+        if previous == env
+            return Value(last % UInt32)
+        end
+        f = @inbounds e.facts[id]
+        if f.support <= 64 ? agree(e, previous, env, f.mask) : deepagree(e, previous, env, id, f)
+            return Value(last % UInt32)
+        end
+    end
+    return @inferopenmiss(e, id, n, env, sub, check, key, h)
 end
 
 # Try an exact prior judgment before repeating inference in a shifted scope.

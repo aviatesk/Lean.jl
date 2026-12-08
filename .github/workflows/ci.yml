@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
-      - name: Instantiate workspace
+      - name: Instantiate tools project
         run: nix develop --command julia --startup-file=no --project=tools -e 'using Pkg; Pkg.instantiate()'
       - name: Format check
         run: nix develop --command julia --startup-file=no --project=tools tools/format.jl --check

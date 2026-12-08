@@ -51,7 +51,7 @@ suppressing them globally (for example with `--warn-overwrite=no` or
 `--depwarn=no`).
 
 Check the code with [JETLS](https://github.com/aviatesk/JETLS.jl), pinned in
-the workspace's `tools` project, from the repository root:
+the dedicated `tools` project and its own `tools/Manifest.toml`, from the repository root:
 
 ```sh
 julia --project=tools tools/jetls.jl

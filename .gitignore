@@ -11,6 +11,9 @@
 /result-*
 /PROMPT.md
 
+# Runtime-only dependency resolution is local; tools/Manifest.toml is tracked.
+/Manifest.toml
+
 # Local exports, logs, and profiles
 /*.ndjson
 *.log

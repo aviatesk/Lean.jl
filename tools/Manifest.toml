@@ -1,10 +1,8 @@
 # This file is machine-generated - editing it directly is not advised
 
-environment_id = "156f8ef4-0c37-49b4-83bb-f13ef15f37bd"
-environment_name = "Lean"
 julia_version = "1.14.0-beta2"
 manifest_format = "2.2"
-project_hash = "714a8c90ca8250033237c6d9044da6b81e1ef242"
+project_hash = "5ac5490ddd996ce46d57f3b5aaf569d3a97b0b55"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -93,7 +91,10 @@ version = "4.18.1"
     LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 
 [[deps.Compiler]]
-path = "../../../../../../../.julia/packages/JETLS/fqfHU/Compiler"
+git-tree-sha1 = "89f5c63bc7d809d79c3ec8ca3ef2e98d01ab032e"
+repo-rev = "6418b88d365f144710006f0960a0b2fd264a99da"
+repo-subdir = "Compiler"
+repo-url = "https://github.com/aviatesk/JETLS.jl"
 uuid = "807dbc54-b67e-4c79-8afb-eafe4df6f2e1"
 version = "0.1.1"
 
@@ -168,12 +169,12 @@ version = "1.11.0"
     julia_version = "1.14.0"
 
 [[deps.JET]]
-deps = ["CodeTracking", "Compiler", "InteractiveUtils", "JuliaInterpreter", "JuliaSyntax", "Libdl", "LoweredCodeUtils", "MacroTools", "PrecompileTools", "Preferences", "Test"]
-git-tree-sha1 = "a6c9ab0503e0f0809adb4099340a886053d27a80"
-repo-rev = "daf4e3de35"
+deps = ["CodeTracking", "Compiler", "InteractiveUtils", "JuliaInterpreter", "JuliaSyntax", "Libdl", "LoweredCodeUtils", "MacroTools", "PrecompileTools", "Preferences", "Revise", "Test"]
+git-tree-sha1 = "0622542a13b885eeb9a514d64a092b035634066a"
+repo-rev = "v0.13.7"
 repo-url = "https://github.com/aviatesk/JET.jl"
 uuid = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
-version = "0.13.5"
+version = "0.13.7"
 
     [deps.JET.syntax]
     julia_version = "1.12.0"
@@ -191,7 +192,10 @@ version = "0.0.0"
 
 [[deps.JETLSCore]]
 deps = ["BaseSyntax", "Compiler", "Glob", "JET", "JuliaLowering", "JuliaSyntax", "LSP", "Markdown", "Pkg", "PrecompileTools", "Preferences", "Profile", "REPL", "Revise", "Sockets", "TOML", "TOMLSource", "Test", "TestRunner"]
-path = "../../../../../../../.julia/packages/JETLS/fqfHU/JETLSCore"
+git-tree-sha1 = "d4619621a7c3553d20cd5a17cbfe5cc858be4f26"
+repo-rev = "6418b88d365f144710006f0960a0b2fd264a99da"
+repo-subdir = "JETLSCore"
+repo-url = "https://github.com/aviatesk/JETLS.jl"
 uuid = "d3d7b685-bb06-4d0a-88d8-0ccf75a29734"
 version = "0.1.0"
 
@@ -268,21 +272,15 @@ version = "1.13.0"
 
 [[deps.LSP]]
 deps = ["JSON3", "PrecompileTools", "StructTypes"]
-path = "../../../../../../../.julia/packages/JETLS/fqfHU/LSP"
+git-tree-sha1 = "5b82c781ef3b6b4d1d3c0e318bfaa2bf1e1dfc14"
+repo-rev = "6418b88d365f144710006f0960a0b2fd264a99da"
+repo-subdir = "LSP"
+repo-url = "https://github.com/aviatesk/JETLS.jl"
 uuid = "880dcf91-6fde-4251-87fc-bfd84012291a"
 version = "0.1.0"
 
     [deps.LSP.syntax]
     julia_version = "1.13.0"
-
-[[deps.Lean]]
-deps = ["SHA", "TOML"]
-path = "."
-uuid = "156f8ef4-0c37-49b4-83bb-f13ef15f37bd"
-version = "0.1.0"
-
-    [deps.Lean.syntax]
-    julia_version = "1.12.6"
 
 [[deps.LibCURL]]
 deps = ["LibCURL_jll", "MozillaCACerts_jll"]
@@ -550,7 +548,10 @@ version = "1.0.3"
 
 [[deps.TOMLSource]]
 deps = ["Dates", "PrecompileTools", "TOML"]
-path = "../../../../../../../.julia/packages/JETLS/fqfHU/TOMLSource"
+git-tree-sha1 = "8eabdb2a5805b74336a122db7d0ed2ec01af0297"
+repo-rev = "6418b88d365f144710006f0960a0b2fd264a99da"
+repo-subdir = "TOMLSource"
+repo-url = "https://github.com/aviatesk/JETLS.jl"
 uuid = "fbc9d53b-f647-41b7-9740-8c31078b51cf"
 version = "0.1.0"
 
@@ -575,7 +576,10 @@ version = "1.11.0"
 
 [[deps.TestRunner]]
 deps = ["BaseSyntax", "Compiler", "JSON3", "JuliaInterpreter", "JuliaSyntax", "LoweredCodeUtils", "MacroTools", "PrecompileTools", "Test"]
-path = "../../../../../../../.julia/packages/JETLS/fqfHU/TestRunner"
+git-tree-sha1 = "f137701081bb8122ac1e45de1fb4bb74f62ee34d"
+repo-rev = "6418b88d365f144710006f0960a0b2fd264a99da"
+repo-subdir = "TestRunner"
+repo-url = "https://github.com/aviatesk/JETLS.jl"
 uuid = "4efbe77e-ddf3-4ce7-be91-16409ca9e85f"
 version = "0.1.0"
 

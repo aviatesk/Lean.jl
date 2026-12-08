@@ -510,8 +510,6 @@ Base.@kwdef mutable struct ExportEnv
     fuel::Int = 0
     alpha::Bool = false
     itehead::Int32 = 0
-    probeskips::Int = 0
-    proberetry::Bool = false
     probefuel::Int = -1
     # A second congruence probe may compare projection wrappers before their arguments.
     projectionretry::Bool = false

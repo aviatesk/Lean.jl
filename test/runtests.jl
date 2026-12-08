@@ -1259,7 +1259,6 @@ end
     left = K.applyval(e, head, K.mkconst(e, alias, K.NOLEVELS))
     right = K.applyval(e, head, K.mksort(e, K.ZERO))
     K.penalizeprobes!(e, f, UInt32(1))
-    @test !K.probeargs(e, left, right)
     @test K.probeargs(e, left, right)
 
     e = skipenv()

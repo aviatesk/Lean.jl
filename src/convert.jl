@@ -17,24 +17,12 @@ orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) :
     end
     tick!(e)
     e.samefuel = SAME_FUEL
-    skips = e.probeskips
     r = same(e, t, s) || defeqcore(e, t, s)
-    if !r && !e.proberetry && e.probeskips != skips
-        r = retrywithoutbackoff(e, t, s)
-    end
     keep = r || !islambda(e, t) && !islambda(e, s)
     if keep && !e.nomemo
         putflag!(e, Val(:verdicts), key, h, r)
     end
     return r
-end
-function retrywithoutbackoff(e::ExportEnv, t::Value, s::Value)::Bool
-    e.proberetry = true
-    try
-        return defeqcore(e, t, s)
-    finally
-        e.proberetry = false
-    end
 end
 function samelevels(e::ExportEnv, a::Int32, b::Int32)
     return a == b || unequallists(e, a, b)
@@ -490,9 +478,8 @@ function probeargs(e::ExportEnv, t::Value, s::Value)::Bool
     if e.probefuel >= 0
         return @argseq(e, t, s)
     end
-    if !e.proberetry && probeskipped(e, constname(e, apphead(e, t)))
-        e.probeskips += 1
-        return false
+    if e.fuel > 1 && probeskipped(e, constname(e, apphead(e, t))) && boundedunfoldcompare(e, t, s)
+        return true
     end
     r = probe(e, t, s)
     if r == 0 && !e.nomemo
@@ -500,6 +487,28 @@ function probeargs(e::ExportEnv, t::Value, s::Value)::Bool
     end
     return r == 1
 end
+# A learned penalty changes the order, not whether congruence is attempted.
+# Bound unfolding so a skipped probe cannot consume the enclosing check's fuel.
+function boundedunfoldcompare(e::ExportEnv, t::Value, s::Value)::Bool
+    outer, depth, credit = e.fuel, e.depth, e.probefuel
+    stack, exprs = length(e.stack), length(e.exprstack)
+    budget = min(outer ÷ 2, PROBE_BUDGET)
+    e.fuel, e.probefuel = budget, outer
+    try
+        return defeqreduced(e, t, s)
+    catch err
+        truncate!(e.stack, stack)
+        truncate!(e.exprstack, exprs)
+        if !(err isa ProbeExhausted)
+            rethrow()
+        end
+        return false
+    finally
+        e.fuel = outer - (budget - e.fuel)
+        e.probefuel, e.depth = credit, depth
+    end
+end
+
 # Only an exhausted argument probe gets a second chance with projection-first.
 function probe(e::ExportEnv, t::Value, s::Value)::Int
     r = probeattempt(e, t, s)

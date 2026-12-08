@@ -1245,6 +1245,44 @@ function applyall(e, head, args...)
     return head
 end
 
+@testset "conversion with cached reducts" begin
+    e = skipenv()
+    prop = addnode!(e, K.SortTerm, K.ZERO)
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
+    arrow = addnode!(e, K.Pi, type, type)
+    body = addnode!(e, K.Lam, type, addnode!(e, K.Bound, 0))
+    f, alias = Int32(2), Int32(3)
+    e.declarations[f] = K.Declaration(e.paramsid, arrow, body, 1)
+    e.declarations[alias] = K.Declaration(e.paramsid, type, prop, 1)
+    head = K.mkconst(e, f, K.NOLEVELS)
+    left = K.applyval(e, head, K.mkconst(e, alias, K.NOLEVELS))
+    right = K.applyval(e, head, K.mksort(e, K.ZERO))
+    other = K.evaluate(e, addnode!(e, K.Pi, prop, prop), K.EMPTY, K.IDSUB)
+    bad = K.applyval(e, head, other)
+    e.nomemo = true
+    # An uncached comparison still falls back to ordinary conversion.
+    @test K.defeq(e, left, right)
+    e.nomemo = false
+    @test K.whnf(e, left) == K.whnf(e, right)
+    @test K.whnf(e, bad) != K.whnf(e, left)
+    e.nomemo = true
+    @test !K.defeq(e, left, bad)
+    @test !K.defeq(e, bad, left)
+    # Cached equal reducts need no argument probe, but still consume a
+    # conversion step and respect the enclosing probe's fuel.
+    e.alpha = true
+    e.probefuel = 1
+    e.fuel = 2
+    @test K.defeq(e, left, right)
+    @test e.fuel == 1
+    @test e.probefuel == 1
+    e.fuel = 2
+    @test K.defeq(e, right, left)
+    e.fuel = 1
+    @test_throws K.ProbeExhausted K.defeq(e, left, right)
+end
+
 @testset "probe backoff and staged fuel" begin
     e = skipenv()
     prop = addnode!(e, K.SortTerm, K.ZERO)

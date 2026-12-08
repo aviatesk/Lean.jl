@@ -103,12 +103,22 @@ function sameenv(e::ExportEnv, a::Env, b::Env)::Bool
     return true
 end
 
+# Cached weak-head reductions are definitionally equal to their inputs, so a
+# match settles equality; missing or unequal cached forms remain inconclusive.
+function cachedwhnfequal(e::ExportEnv, t::Value, s::Value)::Bool
+    if !(isapp(e, t) && isapp(e, s))
+        return false
+    end
+    a, b = getwhnf(e, t), getwhnf(e, s)
+    return !isnone(a) && (a == s || a == b) || !isnone(b) && b == t
+end
+
 function defeqcore(e::ExportEnv, t::Value, s::Value)::Bool
     q = quick(e, t, s)
     if q >= 0
         return q == 1
     end
-    if e.projectionretry && e.probefuel > 1 && projectionfirst(e, t, s)
+    if cachedwhnfequal(e, t, s) || (e.projectionretry && e.probefuel > 1 && projectionfirst(e, t, s))
         return true
     end
     if sameheadprobe(e, t, s)

@@ -352,8 +352,9 @@ end
 # A failed argument check, reported out of line.
 @noinline mismatch(arg::Int32) = reject("type mismatch at expression $(arg-1)")
 function inferarg(e::ExportEnv, t::Value, arg::Int32, env::Env, sub::Int32, check::Bool)::Value
-    p = @topi(e, t)
-    fields = rec(e, p)
+    fields = rec(e, t)
+    p = (fields.kind == KBINDER && fields.pi) ? t : reducetopi(e, t)
+    fields = p == t ? fields : rec(e, p)
     if check
         n = @inbounds e.nodes[arg]
         if n.tag == Bound

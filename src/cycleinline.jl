@@ -48,7 +48,8 @@ end
 macro cycleinline(def)
     name, params, types, rettype, body = inlineparts(def)
     args = [Symbol(:arg, i) for i in eachindex(params)]
-    parts = (params, types, QuoteNode(rettype), QuoteNode(body))
-    expander = Expr(:macro, Expr(:call, name, args...), :(inlinebody($(parts...), [$(args...)])))
+    parts = (QuoteNode(params), QuoteNode(types), QuoteNode(rettype), QuoteNode(body))
+    expansion = Expr(:call, GlobalRef(@__MODULE__, :inlinebody), parts..., Expr(:vect, args...))
+    expander = Expr(:macro, Expr(:call, name, args...), Expr(:block, expansion))
     return esc(Expr(:block, :(@inline $def), expander))
 end

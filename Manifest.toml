@@ -282,7 +282,7 @@ uuid = "156f8ef4-0c37-49b4-83bb-f13ef15f37bd"
 version = "0.1.0"
 
     [deps.Lean.syntax]
-    julia_version = "1.11.0"
+    julia_version = "1.12.6"
 
 [[deps.LibCURL]]
 deps = ["LibCURL_jll", "MozillaCACerts_jll"]

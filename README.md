@@ -9,6 +9,8 @@ for the Arena submission.
 
 ## Quick start
 
+Lean.jl requires Julia 1.12.6 or later.
+
 On ARM64 or x86-64 Linux, enter the Nix development shell from the repository
 root. It provides Julia 1.14.0-beta2, elan, and perf. To produce an input, use
 Lean 4.36.0's `leanexport` (NDJSON format 3.1.0).

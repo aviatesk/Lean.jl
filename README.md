@@ -42,17 +42,19 @@ Julia compiles any remaining specializations as needed.
 ## Single-thread benchmarks
 
 Both checkers verified the same complete Mathlib export in fresh processes
-pinned to one ARM64 core. Lean.jl (`a1d516be5e`) used Julia 1.14.0-beta2 with
-`-O3 --min-optlevel=3 --inline=yes` and a prebuilt package image.
-nano-lean 0.4.6 was built with profile-guided optimization and ran with its
-cache disabled.
+pinned to one ARM64 core. Lean.jl used `-O3 --min-optlevel=3 --inline=yes`
+and a prebuilt package image. nano-lean 0.4.6 was built with profile-guided
+optimization and ran with its cache disabled.
 
-| Checker | Retired user-space instructions |
-| --- | ---: |
-| Lean.jl | 318,400,068,823 |
-| nano-lean | 338,268,775,691 |
+| Checker | Lean.jl revision | Julia | Retired user-space instructions |
+| --- | --- | --- | ---: |
+| Lean.jl | `b81b9a7c8c` | 1.14.0-beta2 | 306,994,215,903 |
+| nano-lean 0.4.6 (paired run) | `b81b9a7c8c` | — | 338,324,182,509 |
+| Lean.jl | `b81b9a7c8c` | 1.13.4 | 318,529,163,227 |
 
-Lean.jl retired 5.9% fewer instructions than nano-lean in this run.
+In the Julia 1.14.0-beta2 comparison, Lean.jl retired 9.26% fewer instructions
+than nano-lean. The separate Julia 1.13.4 run remains above the 310 billion
+instruction target.
 
 ## JuliaLean verification
 

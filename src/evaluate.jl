@@ -649,15 +649,18 @@ else
     end
 end
 
+# Mix the head before extending its hash with argument handles.
+spineseed(f::Value)::UInt32 = (ordinal(f) % UInt32) * UInt32(0x9e3779b9)
+
 # A constant syntax head is closed, unprefixed, and receives stack arguments.
 function spineprefix(f::Value, ::Nothing)
-    return (f, Int32(0), 0, ordinal(f) % UInt32)
+    return (f, Int32(0), 0, spineseed(f))
 end
 function spineprefix(f::Value, r::Rec)
     if r.kind == KAPP
         return (Value(r.a), r.b, Int(r.c), r.d % UInt32)
     end
-    return f, Int32(0), 0, ordinal(f) % UInt32
+    return f, Int32(0), 0, spineseed(f)
 end
 # Extend a neutral value by the arguments at `i:hi`, interning the spine.
 @inline function extendspine(
@@ -678,7 +681,7 @@ end
 # Return the matching value or the vacant slot for this hash and argument span.
 @inline function findspine(e::ExportEnv, h::UInt32, head, offset, k, src, span::UnitRange{Int})
     slots = e.tables.spines.slots
-    mask = length(slots) - 1
+    mask = e.tables.spines.mask
     slot = (h & mask) % Int + 1
     while true
         s = @inbounds slots[slot]
@@ -720,7 +723,7 @@ end
     return true
 end
 # Copy `n` values from `src` at `i` into `args` at `to`, returning whether any is open.
-@inline function copyargs!(e::ExportEnv, args, to::Int, src, i::Int, n::Int, open::Bool)::Bool
+function copyargs!(e::ExportEnv, args, to::Int, src, i::Int, n::Int, open::Bool)::Bool
     for j in 0:(n - 1)
         x = @inbounds src[i + j]
         @inbounds args[to + j] = x
@@ -731,7 +734,7 @@ end
 
 # Reuse an immutable pool range within the current store generation. Its
 # offsets survive pool growth, and clearing the store discards all its spines.
-@inline function poolspineargs(e::ExportEnv, r::Union{Nothing, Rec}, i::Int, hi::Int)
+function poolspineargs(e::ExportEnv, r::Union{Nothing, Rec}, i::Int, hi::Int)
     n = hi - i + 1
     if !isnothing(r) && r.open
         return i - 1, n, true
@@ -746,7 +749,7 @@ end
 end
 
 # Reserve storage for the complete argument list and report its bounds and openness.
-@inline function storespineargs!(e::ExportEnv, r::Union{Nothing, Rec}, k::Int, pool, i::Int, hi::Int)
+function storespineargs!(e::ExportEnv, r::Union{Nothing, Rec}, k::Int, pool, i::Int, hi::Int)
     k = isnothing(r) ? 0 : k
     if pool === true && k == 0
         return poolspineargs(e, r, i, hi)
@@ -793,7 +796,7 @@ end
     t = e.tables.spines
     old = t.slots
     t.slots = zeromemory(UInt64, grownsize(length(old)))
-    mask = length(t.slots) - 1
+    mask = t.mask = length(t.slots) - 1
     for s in old
         if iszero(s)
             continue

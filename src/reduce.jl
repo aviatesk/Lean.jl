@@ -53,7 +53,7 @@ function whnfcore(e::ExportEnv, v::Value)::Value
     return v
 end
 # The reduct of an application headed by a recursor or a projection, or NONE.
-@inline function appstep(e::ExportEnv, head::Value, v::Value)::Value
+function appstep(e::ExportEnv, head::Value, v::Value)::Value
     k = kind(e, head)
     if k == KCONST
         return reducerec(e, head, v)
@@ -319,7 +319,7 @@ function settlehead!(e::ExportEnv, base::Int, result::Value)::Value
     return result
 end
 # Spend a step, then answer from the memo: `t` itself when it has no memo slot, NONE when unknown.
-@inline function stepmemo(e::ExportEnv, t::Value)::Value
+function stepmemo(e::ExportEnv, t::Value)::Value
     tick!(e)
     if !(hasmemo(e, t))
         return t
@@ -327,7 +327,7 @@ end
     return getwhnf(e, t)
 end
 # Core-reduce `t`, leaving it on the stack for the caller to settle.
-@inline function whnfcorestacked(e::ExportEnv, t::Value)::Value
+function whnfcorestacked(e::ExportEnv, t::Value)::Value
     pushstack!(e, Val(:stack), t)
     return whnfcore(e, t)
 end

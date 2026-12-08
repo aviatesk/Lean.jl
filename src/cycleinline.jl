@@ -1,7 +1,7 @@
 # Julia infers mutually recursive methods as one cycle, and its inliner does not inline a callee
 # that belongs to the caller's own cycle, not even an `@inline` one. Evaluation, inference and
 # conversion call each other, so their small dispatching helpers would stay out-of-line calls.
-# `@cycleinline` defines a function as `@inline` and also a macro of the same name whose
+# `@cycleinline` defines a function and also a macro of the same name whose
 # expansion is the function body with the parameters bound to the arguments: `@f(x)` is `f(x)`
 # inlined. Bodies may not call themselves.
 
@@ -51,5 +51,5 @@ macro cycleinline(def)
     parts = (QuoteNode(params), QuoteNode(types), QuoteNode(rettype), QuoteNode(body))
     expansion = Expr(:call, GlobalRef(@__MODULE__, :inlinebody), parts..., Expr(:vect, args...))
     expander = Expr(:macro, Expr(:call, name, args...), Expr(:block, expansion))
-    return esc(Expr(:block, :(@inline $def), expander))
+    return esc(Expr(:block, def, expander))
 end

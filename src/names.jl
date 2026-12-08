@@ -106,7 +106,7 @@ function rehash!(p::NamePool)
     end
 end
 
-@inline function insertname!(p::NamePool, slot::Int, tag::UInt32, parent::Int32, label::Int, len::Int)::Int32
+function insertname!(p::NamePool, slot::Int, tag::UInt32, parent::Int32, label::Int, len::Int)::Int32
     id = length(p.parents) + 1
     push!(p.parents, parent)
     push!(p.labels, label)

@@ -59,7 +59,7 @@ function same(e::ExportEnv, a::Value, b::Value)::Bool
     end
     return samekind(e, a, b, ra, rb, k)
 end
-@inline function samekind(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
+function samekind(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
     if k == KAPP
         return @samespine(e, ra, rb)
     end
@@ -74,7 +74,7 @@ end
     end
     return samelit(e, a, b, ra, rb, k)
 end
-@inline function samelit(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
+function samelit(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
     if k == KSTR
         return sameliteral(e, a, b)
     end
@@ -171,7 +171,7 @@ function quick(e::ExportEnv, t::Value, s::Value)::Int
     end
     return quickrec(e, t, s)
 end
-@inline function quickrec(e::ExportEnv, t::Value, s::Value)::Int
+function quickrec(e::ExportEnv, t::Value, s::Value)::Int
     rt, rs = rec(e, t), rec(e, s)
     k = rt.kind
     if k == KBINDER && rs.kind == KBINDER && rt.pi == rs.pi
@@ -182,7 +182,7 @@ end
     end
     return quicklit(e, t, s, rt, rs, k)
 end
-@inline function quicklit(e::ExportEnv, t::Value, s::Value, rt::Rec, rs::Rec, k)::Int
+function quicklit(e::ExportEnv, t::Value, s::Value, rt::Rec, rs::Rec, k)::Int
     if k == KSORT
         return answer(samelevel(e, rt.a, rs.a))
     end
@@ -283,7 +283,7 @@ function defeqbinders(e::ExportEnv, t::Value, s::Value)::Bool
     @defeq(e, t, s)
 end
 bothbinders(e::ExportEnv, t::Value, s::Value)::Bool = isbinder(e, t) && isbinder(e, s) && rec(e, t).pi == rec(e, s).pi
-@inline function samebinderbodies(e::ExportEnv, rt::Rec, rs::Rec)::Bool
+function samebinderbodies(e::ExportEnv, rt::Rec, rs::Rec)::Bool
     if rt.a == rs.a && rt.typed == rs.typed && rt.d == rs.d && rt.c == rs.c
         return true
     end
@@ -455,7 +455,7 @@ function sameheadprobe(e::ExportEnv, t::Value, s::Value)::Bool
     end
     return probeargs(e, t, s)
 end
-@inline function sameheadconsts(e::ExportEnv, t::Value, s::Value)::Bool
+function sameheadconsts(e::ExportEnv, t::Value, s::Value)::Bool
     th, sh = apphead(e, t), apphead(e, s)
     if !(isconst(e, th) && isconst(e, sh))
         return false
@@ -763,7 +763,7 @@ function lazydeltain(e::ExportEnv, t::Value, s::Value, roots::Tuple{Value, Value
         end
     end
 end
-@inline function deltastep(e::ExportEnv, t::Value, s::Value, pt::Value, ps::Value, roots::Tuple{Value, Value})
+function deltastep(e::ExportEnv, t::Value, s::Value, pt::Value, ps::Value, roots::Tuple{Value, Value})
     ht, hs = deltaheight(e, t), deltaheight(e, s)
     if @metpast(e, t, s, pt, ps)
         return SETTLED_EQUAL, t, s, pt, ps
@@ -773,7 +773,7 @@ end
     end
     return deltaadvance(e, t, s, pt, ps, ht, hs, roots)
 end
-@inline function deltaadvance(
+function deltaadvance(
     e::ExportEnv,
     t::Value,
     s::Value,

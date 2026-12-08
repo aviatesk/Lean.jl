@@ -186,13 +186,12 @@ const T_US = Token(",\"us\":[")
 function predictapp(base::Ptr{UInt8}, p::Int, id::Int)::Int
     hi, lo = divrem(id, 10000)
     digits = UInt64(@inbounds DECIMAL4[hi + 1]) | (UInt64(@inbounds DECIMAL4[lo + 1]) << 32)
+    q = base + p - 1
     if id < 10_000_000
-        if !((load64(base + p - 1) & 0x00ffffffffffffff) == digits >> 8)
-            return 0
-        end
-        return hastoken(base, p + 7, T_END1) ? p + 9 : 0
+        expected = (digits >> 8) | 0x7d00000000000000
+        return (load64(q) == expected && unsafe_load(q + 8) == 0x0a) ? p + 9 : 0
     end
-    return (load64(base + p - 1) == digits && hastoken(base, p + 8, T_END1)) ? p + 10 : 0
+    return (load64(q) == digits && unsafe_load(Ptr{UInt16}(q + 8)) == 0x0a7d) ? p + 10 : 0
 end
 
 # Positions are valid references to existing, densely numbered objects.
@@ -330,8 +329,9 @@ function appfields(base::Ptr{UInt8}, p::Int)::NTuple{3, Int}
     fn, i = @indexbefore(base, i, T_IE, failure)
     return (arg, fn, i)
 end
+# The first word of T_APP has already been matched by fastrecord!.
 @inline function fastapp!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
-    if !(hastoken(base, p, T_APP))
+    if ((load64(base + p + 7) ⊻ T_APP.words[2]) & T_APP.masks[2]) != 0
         return 0
     end
     arg, fn, start = appfields(base, p + T_APP.len)
@@ -377,7 +377,7 @@ end
     type, i = index(base, i)
     return (body, name, type, i)
 end
-@inline function pushbinder!(e::ExportEnv, tag::TermTag, id::Int, name::Int, type::Int, body::Int)::Bool
+function pushbinder!(e::ExportEnv, tag::TermTag, id::Int, name::Int, type::Int, body::Int)::Bool
     if !(nextnode(e, id) && type < id && body < id && densename(e, name))
         return sparsebinder!(e, tag, id, name, type, body)
     end
@@ -405,7 +405,7 @@ function fastforall!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     return pushbinder!(e, Pi, id, name, type, body) ? i + T_END1.len : 0
 end
 # The rest of `{"ie":I,"lam":{...}}` after the index.
-@inline function fastlam!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
+function fastlam!(e::ExportEnv, base::Ptr{UInt8}, i::Int, id::Int)::Int
     if !(hastoken(base, i, T_LAM))
         return 0
     end
@@ -540,7 +540,7 @@ function fastpair!(e::ExportEnv, base::Ptr{UInt8}, i::Int, tag::LevelTag, open::
     push!(e.levels, universe!(e.universes, tag, e.levels[a + 1], e.levels[b + 1]))
     return j + T_PAIR_END.len
 end
-@inline function fastparam!(e::ExportEnv, base::Ptr{UInt8}, i::Int)::Int
+function fastparam!(e::ExportEnv, base::Ptr{UInt8}, i::Int)::Int
     if !(hastoken(base, i, T_PARAM))
         return 0
     end
@@ -572,7 +572,7 @@ function fastlevel!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     return fastpair!(e, base, i, LIMax, T_IMAX)
 end
 
-@inline function fastbvar!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
+function fastbvar!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     if !(hastoken(base, p, T_BVAR))
         return 0
     end
@@ -776,10 +776,11 @@ end
 
 # Dispatch on the first key of the record.
 @inline function fastrecord!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
-    c = byteat(base, p + 2)
-    if c == UInt8('a')
+    word = load64(base + p - 1)
+    if word == T_APP.words[1]
         return fastapp!(e, base, p)
     end
+    c = UInt8((word >> 16) & 0xff)
     if c == UInt8('i')
         return fastindexed!(e, base, p)
     end

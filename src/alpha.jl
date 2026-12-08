@@ -169,7 +169,7 @@ end
 const ALPHA_FAILED_LIMIT = 1 << 15
 
 # A declaration enables these caches after its first fuel stage.
-@inline alphaactive(e::ExportEnv)::Bool = e.alpha
+alphaactive(e::ExportEnv)::Bool = e.alpha
 
 function enterexpensive!(e::ExportEnv)::Nothing
     e.alpha = true

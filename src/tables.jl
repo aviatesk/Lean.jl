@@ -294,11 +294,12 @@ LocalKey(depth::Int, dom::Value)::Key = (UInt64(depth), word(dom) % UInt32)
 # Each nonzero slot packs the hash in the low half and the app handle above it.
 mutable struct SpineTable
     slots::Memory{UInt64}
+    mask::Int
     count::Int
     base::Int
 end
 function SpineTable(n::Int = 1 << 14)
-    return SpineTable(zeromemory(UInt64, n), 0, n)
+    return SpineTable(zeromemory(UInt64, n), n - 1, 0, n)
 end
 function clear!(t::SpineTable)
     if t.count == 0
@@ -314,6 +315,7 @@ function recycle!(t::SpineTable)
         return clear!(t)
     end
     t.slots = zeromemory(UInt64, n)
+    t.mask = n - 1
     t.count = 0
     return nothing
 end

@@ -51,7 +51,7 @@ end
     return alpharemember!(e, alphakey, slot, id, env, v)
 end
 # Whether two environments hold the same values in the slots named by `mask`.
-@inline function agree(e::ExportEnv, a::Env, b::Env, mask::UInt64)::Bool
+function agree(e::ExportEnv, a::Env, b::Env, mask::UInt64)::Bool
     envs = e.store.envs
     while (mask != 0 && a != b)
         if (isempty(a) || isempty(b))
@@ -272,9 +272,15 @@ end
     r = offset(e, t, s)
     return r >= 0 ? r : closednat(e, t, s)
 end
+# The caller has already established that `deltaheight(e, v) >= 0`.
 function unfoldcore(e::ExportEnv, v::Value)::Value
-    u = unfold(e, v)
+    u = getunfolded(e, v)
     if isnone(u)
+        head = headval(e, v)
+        f = delta(e, head)
+        u = head == v ? f : remember!(e, v, applyspine(e, f, v))
+    end
+    if u == NOUNFOLD
         error("unfold of a constant without a definition")
     end
     return whnfcore(e, u)

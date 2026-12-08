@@ -126,7 +126,7 @@ end
     return infernoncompound(e, n, env, sub, check)
 end
 # Projections, annotations and leaves.
-@inline function infernoncompound(e::ExportEnv, n::Node, env::Env, sub::Int32, check::Bool)::Value
+function infernoncompound(e::ExportEnv, n::Node, env::Env, sub::Int32, check::Bool)::Value
     if n.tag == Proj
         if check
             infer(e, n.c, env, sub, true)
@@ -371,7 +371,7 @@ function inferarg(e::ExportEnv, t::Value, arg::Int32, env::Env, sub::Int32, chec
     @instpi(e, p, @evaluate(e, arg, env, sub))
 end
 # A non-variable argument must have the expected domain; lambdas are checked against it directly.
-@inline function checkargtype(e::ExportEnv, n::Node, arg::Int32, env::Env, sub::Int32, want::Value)::Nothing
+function checkargtype(e::ExportEnv, n::Node, arg::Int32, env::Env, sub::Int32, want::Value)::Nothing
     if n.tag == Lam && ispi(e, want)
         if !(checklambda(e, arg, env, sub, want))
             mismatch(arg)
@@ -411,7 +411,7 @@ function checklambdain(e::ExportEnv, id::Int32, env::Env, sub::Int32, want::Valu
     end
     @defeq(e, infer(e, id, env, sub, true), want)
 end
-@inline lambdaagainstpi(e::ExportEnv, n::Node, want::Value)::Bool = n.tag == Lam && ispi(e, want)
+lambdaagainstpi(e::ExportEnv, n::Node, want::Value)::Bool = n.tag == Lam && ispi(e, want)
 @noinline function reducetopi(e::ExportEnv, t::Value)::Value
     p = whnf(e, t)
     if !(ispi(e, p))

@@ -360,6 +360,15 @@ end
 # Read the environment chain after validating the index.
 function envvalue(envs::Memory{EnvRec}, env::Env, i::Integer)::Value
     j = ordinal(env)
+    if i < 4
+        node = @inbounds envs[j]
+        if i == 0
+            return node.head
+        end
+        j = ordinal(i < 2 ? node.tail : node.skip)
+        node = @inbounds envs[j]
+        return i == 3 ? (@inbounds envs[ordinal(node.tail)]).head : node.head
+    end
     for _ in 1:(i >> 1)
         j = ordinal((@inbounds envs[j]).skip)
     end

@@ -968,9 +968,6 @@ function unitlike(e::ExportEnv, t::Value, s::Value)::Bool
     end
     return @defeq(e, tt, valuetype(e, s))
 end
-function compareval(e::ExportEnv, a::Value, b::Value, _ = 0)
-    return @defeq(e, a, b)
-end
 
 # Unit-like Pi codomains and dependent fields are tested under fresh locals.
 function unitliketype(e, ty)::Bool

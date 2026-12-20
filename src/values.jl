@@ -299,8 +299,6 @@ nargs(e, v::Value)::Int = rec(e, v).c
 literal(e, v::Value)::String = e.literals[rec(e, v).a]
 binderbody(e, v::Value)::Int32 = rec(e, v).a
 binderdom(e, v::Value)::Value = Value(rec(e, v).b)
-binderenv(e, v::Value)::Env = Env(rec(e, v).c)
-bindersub(e, v::Value)::Int32 = rec(e, v).d
 # Argument `j` of a spine, counted from one.
 function argument(e, v::Value, j::Integer)::Value
     r = rec(e, v)
@@ -344,8 +342,6 @@ end
 envrec(e, env::Env)::EnvRec = @inbounds e.store.envs[slotindex(env)]
 envsize(e, env::Env)::Int32 = isempty(env) ? Int32(0) : envsize(envrec(e, env))
 isopen(e, env::Env)::Bool = !isempty(env) && isopen(envrec(e, env))
-envhead(e, env::Env)::Value = envrec(e, env).head
-envtail(e, env::Env)::Env = envrec(e, env).tail
 function newenv!(e, r::EnvRec)::Env
     st = e.store
     n = st.nenvs + Int32(1)
@@ -484,8 +480,4 @@ function pushstack!(e, t::Val{F}, v) where {F}
     s.top += 1
     @inbounds s.items[s.top] = v
     return nothing
-end
-# The entries from slot `first` to the top.
-function above(s::Stack, first::Int)
-    return view(s.items, first:(s.top))
 end

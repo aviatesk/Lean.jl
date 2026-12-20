@@ -689,7 +689,7 @@ end
     end
     body = r.a
     env = Env(r.c)
-    while true
+    return while true
         n = termnode(e, body)
         if n.tag == Bound
             return instbound(e, n.a, env, argat(e, pool, i)), i + 1
@@ -701,7 +701,6 @@ end
         end
         body = n.b
     end
-    return
 end
 
 # Pack consecutive handles in argument order. Each caller has validated both indices.
@@ -764,7 +763,7 @@ end
     slots = e.tables.spines.slots
     mask = e.tables.spines.mask
     slot = (h & mask) % Int + 1
-    while true
+    return while true
         s = @inbounds slots[slot]
         if iszero(s)
             return NONE, slot
@@ -775,7 +774,6 @@ end
         end
         slot = (slot & mask) + 1
     end
-    return
 end
 # Compare the candidate's head and the two contiguous argument ranges.
 @inline function samespine(

@@ -809,7 +809,7 @@ function lazydelta(e::ExportEnv, t::Value, s::Value)
 end
 function lazydeltain(e::ExportEnv, t::Value, s::Value, roots::Tuple{Value, Value})::Tuple{Int8, Value, Value}
     pt, ps = NONE, NONE
-    while true
+    return while true
         r = @deltaarithmetic(e, t, s)
         if r >= 0
             return settled(r, t, s)
@@ -823,7 +823,6 @@ function lazydeltain(e::ExportEnv, t::Value, s::Value, roots::Tuple{Value, Value
             return settled(q, t, s)
         end
     end
-    return
 end
 function deltastep(e::ExportEnv, t::Value, s::Value, pt::Value, ps::Value, roots::Tuple{Value, Value})
     ht, hs = deltaheight(e, t), deltaheight(e, s)

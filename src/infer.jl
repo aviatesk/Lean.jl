@@ -148,7 +148,7 @@ end
 # the intervening Pi closures. The caller's argument scope is kept separate.
 function followpis(e, r, n, x, i, base, env, sub, check)
     capture = Env(r.c)
-    while true
+    return while true
         tick!(e)
         capture = isclosed(n) ? EMPTY : pushenv(e, capture, x)
         dom = @evaluate(e, n.a, capture, r.d)
@@ -160,7 +160,6 @@ function followpis(e, r, n, x, i, base, env, sub, check)
         end
         n = body
     end
-    return
 end
 # Expose the domain and check one argument before choosing the Pi instantiation path.
 @cycleinline function preparearg(e, t, arg, env, sub, check)

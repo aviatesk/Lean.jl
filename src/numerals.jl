@@ -28,12 +28,28 @@ function stringpath(e::ExportEnv, xs...)::Int32
     end
     return id
 end
+# Check the declared family before looking up expansion helpers. A missing
+# helper can be inconclusive, but an incompatible String cannot type a literal.
+function checkstringfamily(e::ExportEnv, id::Int32)
+    if !haskey(e.families, id) || !isempty(declparams(e, e.declarations[id]))
+        reject("string literal requires the canonical String inductive")
+    end
+    np, ni, ctors = e.families[id]
+    ctor = get(e.parts, (id, "ofByteArray"), Int32(0))
+    if np != 0 || ni != 0 || length(ctors) != 1 || only(ctors) != ctor || e.constructors[ctor][3] != 2
+        reject("string literal requires String.ofByteArray with two fields")
+    end
+    return nothing
+end
+
 # Check the types of the constants a string literal expands to.
 function stringops!(e::ExportEnv)
     if !(isempty(e.stringops))
         return
     end
-    string, chars, list = stringpath(e, "String"), stringpath(e, "Char"), stringpath(e, "List")
+    string = stringpath(e, "String")
+    checkstringfamily(e, string)
+    chars, list = stringpath(e, "Char"), stringpath(e, "List")
     nil, cons = stringpath(e, "List", "nil"), stringpath(e, "List", "cons")
     ofnat, oflist = stringpath(e, "Char", "ofNat"), stringpath(e, "String", "ofList")
     if !(first(e.nat) != 0)
@@ -170,7 +186,7 @@ function natpow(e::ExportEnv, x, y)::Value
         return mknat(e, iszero(y) ? UInt64(1) : x)
     end
     bits = ndigits(x; base = 2)
-    if !(y <= div(8_000_000, bits))
+    if !(y <= div(32_000_000, bits))
         decline("numeral allocation limit")
     end
     if x isa UInt64 && y <= div(64, bits)
@@ -183,7 +199,7 @@ function natshift(e::ExportEnv, x, y)::Value
         return mknat(e, UInt64(0))
     end
     bits = ndigits(x; base = 2)
-    if !(y <= 8_000_000 - bits)
+    if !(y <= 32_000_000 - bits)
         decline("numeral allocation limit")
     end
     if x isa UInt64 && y <= 64 - bits
@@ -226,10 +242,10 @@ function prerequisite(e::ExportEnv, op)
 end
 # A failed symbolic match must leave neither branch assumptions nor scratch handles behind.
 function certifynative!(e::ExportEnv, id, op)
-    fuel, nomemo, alpha, depth = e.fuel, e.nomemo, e.alpha, e.depth
+    fuel, nomemo, expensive, depth = e.fuel, e.nomemo, e.expensive, e.depth
     stack, exprs = length(e.stack), length(e.exprstack)
     budget = min(fuel - 1, 400_000)
-    e.fuel, e.nomemo, e.alpha = budget, true, true
+    e.fuel, e.nomemo, e.expensive = budget, true, true
     return try
         withscratch(certified, e, id, op)
     catch err
@@ -241,7 +257,7 @@ function certifynative!(e::ExportEnv, id, op)
         truncate!(e.stack, stack)
         truncate!(e.exprstack, exprs)
         e.fuel = fuel - (budget - e.fuel)
-        e.nomemo, e.alpha, e.depth = nomemo, alpha, depth
+        e.nomemo, e.expensive, e.depth = nomemo, expensive, depth
     end
 end
 struct Arithmetic

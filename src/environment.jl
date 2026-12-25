@@ -10,9 +10,10 @@ struct Node
     b::Int32
     c::Int32
 end
-# Syntax IDs were validated at import. Use a zero-extended array subscript.
-@inline termnode(e, id::Int32) = @inbounds e.nodes[id % UInt32]
-@inline termnode(e, id::Integer) = @inbounds e.nodes[id]
+# Most expressions an export may hold.
+const NODE_LIMIT = 1 << 30
+# Syntax IDs were validated at import.
+@inline termnode(e, id::Integer)::Node = unsafe_load(e.nodeptr, id % UInt32)
 
 function Node(tag, flags, a, b, c)
     return Node(tag, flags, 0, a, b, c)
@@ -194,213 +195,76 @@ function ExportIDs()
     return ExportIDs(typemax(Int32), Dict{Int32, Int32}())
 end
 
-const ALPHA_EVAL = UInt8(0)
-const ALPHA_INFER = UInt8(1)
-const ALPHA_CHECK = UInt8(2)
-const ALPHA_JUDGMENT_SLOTS = 1 << 20
-
-struct AlphaJudgmentKey
-    shape::Int32
-    sub::Int32
-    mode::UInt8
+# The parts of a value store. The one in use has them in fields of the same
+# names of `ExportEnv`, see `usestore!`. The arrays of values, environments and
+# arguments are shared: each store owns a range of handles and offsets in them.
+mutable struct Store
+    # The handles of a store follow this one, for values and environments alike.
+    const base::Int32
+    # Last value and environment, and the last ones that leave room for another.
+    count::Int32
+    valuelimit::Int32
+    nenvs::Int32
+    envlimit::Int32
+    # Used and usable slots of the argument pool.
+    nargs::Int
+    poollimit::Int
+    recspace::Space
+    envspace::Space
+    argspace::Space
+    interned::Table{UInt64}
+    scopes::Table{UInt32}
+    # Results by expression and scope, results of closed expressions, and Pi instantiations.
+    open::Table{OpenSlot}
+    wideopen::Table{OpenSlot}
+    closed::Table{ScopeSlot}
+    insts::Table{ScopeSlot}
+    # Settled conversions, and pairs that comparing arguments did not settle.
+    verdicts::Table{PairSlot}
+    failures::Table{PairSlot}
+    bignats::Vector{BigInt}
 end
 
-struct AlphaJudgmentEntry
-    key::AlphaJudgmentKey
-    id::Int32
-    env::Env
-    value::Value
-end
-
-# Direct-mapped and allocated only by durable (non-scratch) tables when a shape is eligible.
-mutable struct AlphaJudgmentCache
-    entries::Memory{AlphaJudgmentEntry}
-end
-function AlphaJudgmentCache()
-    return AlphaJudgmentCache(Memory{AlphaJudgmentEntry}(undef, 0))
-end
-function clear!(cache::AlphaJudgmentCache)
-    return (zerofill!(cache.entries); nothing)
-end
-
-# Semantic caches. Every table can be emptied between declarations without
-# changing a verdict; `resetvalues!` does so when they grow large.
-struct ValueTables
-    evals::Memo{Entry}
-    heads::ScopeWindow
-    agrees::ScopeWindow
-    closures::ScopeWindow
-    alpha::AlphaJudgmentCache
-    envs::EnvTable
-    trims::TrimWindow
-    spines::SpineTable
-    consts::Memo{ScopeSlot}
-    projs::Memo{Entry}
-    sorts::Memo{ScopeSlot}
-    nats::Memo{ScopeSlot}
-    rules::Memo{Entry}
-    verdicts::Memo{Entry}
-    failures::Memo{Entry}
-    insts::ScopeWindow
-    locals::Memo{Entry}
-    checked::Memo{Entry}
-    inferred::Memo{Entry}
-    inferagrees::ScopeWindow
-end
-# Capacity, in slots, of every sized table in a `ValueTables`.
+# Table sizes in slots. A durable store starts small and widens its caches once it has grown.
 const DURABLE_SIZES = (
-    evals = 1 << 17,
-    heads = 1 << 20,
-    agrees = 1 << 22,
-    closures = 1 << 18,
-    envs = 1 << 16,
-    trims = 1 << 16,
-    spines = 1 << 15,
-    consts = 1 << 14,
-    projs = 1 << 12,
-    sorts = 1 << 8,
-    nats = 1 << 10,
-    rules = 1 << 10,
-    verdicts = 1 << 14,
-    failures = 1 << 10,
-    insts = 1 << 22,
-    locals = 1 << 10,
-    checked = 1 << 15,
-    inferred = 1 << 15,
-    inferagrees = 1 << 22,
+    values = 1 << 15, scopes = 1 << 15, open = 1 << 14, wideopen = 1 << 14,
+    terms = 1 << 14, pairs = 1 << 14,
 )
-# Scratch tables are cleared after every inductive or quotient group.
+const WIDE_SIZES = (open = 1 << 23, wideopen = 1 << 22, terms = 1 << 21, pairs = 1 << 22)
 const SCRATCH_SIZES = (
-    evals = 1 << 11,
-    heads = 1 << 10,
-    agrees = 1 << 12,
-    closures = 1 << 10,
-    envs = 1 << 16,
-    trims = 1 << 10,
-    spines = 1 << 11,
-    consts = 1 << 9,
-    projs = 1 << 9,
-    sorts = 1 << 8,
-    nats = 1 << 6,
-    rules = 1 << 6,
-    verdicts = 1 << 10,
-    failures = 1 << 6,
-    insts = 1 << 11,
-    locals = 1 << 8,
-    checked = 1 << 10,
-    inferred = 1 << 7,
-    inferagrees = 1 << 10,
+    values = 1 << 11, scopes = 1 << 11, open = 1 << 10, wideopen = 1 << 10,
+    terms = 1 << 10, pairs = 1 << 9,
 )
-# The evaluation caches, in the field order of `ValueTables`.
-function evaltables(sizes)
-    return (
-        Memo(sizes.evals),
-        ScopeWindow(sizes.heads),
-        ScopeWindow(sizes.agrees),
-        ScopeWindow(sizes.closures),
-        AlphaJudgmentCache(),
-        EnvTable(sizes.envs),
-        TrimWindow(sizes.trims),
-        SpineTable(sizes.spines),
-    )
+# Values that a durable store holds before its caches are widened.
+const WIDENING_COUNT = 1 << 17
+const SHRINK_FACTOR = 8
+# Handles 1 and 2 are the sentinels.
+const SENTINELS = Int32(2)
+# The last handle that leaves room for another one, in the array and in the table that interns them.
+function handlelimit(base::Int32, space::Space, bytes::Int, table::Table)::Int32
+    return base + Int32(min(space.usable ÷ bytes - SENTINELS - 1, capacity(table) >> 1))
 end
-# The checking memos, in the field order of `ValueTables`.
-function checkingmemos(sizes)
-    return (
-        Memo{ScopeSlot}(sizes.consts),
-        Memo(sizes.projs),
-        Memo{ScopeSlot}(sizes.sorts),
-        Memo{ScopeSlot}(sizes.nats),
-        Memo(sizes.rules),
-        Memo(sizes.verdicts),
-        Memo(sizes.failures),
-        ScopeWindow(sizes.insts),
-        Memo(sizes.locals),
-        Memo(sizes.checked),
-        Memo(sizes.inferred),
-        ScopeWindow(sizes.inferagrees),
-    )
-end
-function ValueTables(sizes)
-    return ValueTables(evaltables(sizes)..., checkingmemos(sizes)...)
-end
-# Allocate wide, direct-mapped caches only once the live semantic store has
-# grown. Tiny streams and the isolated scratch store keep small windows.
-const INITIAL_WINDOWS = (heads = 1 << 14, agrees = 1 << 16, insts = 1 << 16, inferagrees = 1 << 16)
-function ValueTables()
-    return ValueTables(merge(DURABLE_SIZES, INITIAL_WINDOWS))
-end
-
-# These four windows contain optional exact-key hits. Discarding them leaves
-# every handle valid, including those in the interning and proof tables.
-function widenwindows(t::ValueTables)
-    fields = ntuple(Val(fieldcount(ValueTables))) do i
-        name = fieldname(ValueTables, i)
-        return haskey(INITIAL_WINDOWS, name) ? ScopeWindow(DURABLE_SIZES[name]) : getfield(t, i)
+# Store `i` of two in the shared arrays, counted from zero.
+function Store(arrays::NTuple{3, Space}, i::Int, sizes)
+    base = Int32(i * VALUE_LIMIT) + SENTINELS
+    recspace, envspace, argspace = map(whole -> subspace(whole, i, 2), arrays)
+    foreach(space -> ensure!(space, COMMIT_GRANULE), (recspace, envspace, argspace))
+    for v in 1:SENTINELS
+        store!(recspace.base + REC_BYTES * v, Rec(KSENTINEL | FLAG_SHUT, 0))
     end
-    return ValueTables(fields...)
+    interned, scopes = Table{UInt64}(sizes.values), Table{UInt32}(sizes.scopes)
+    return Store(
+        base, base, handlelimit(base, recspace, REC_BYTES, interned),
+        base, handlelimit(base, envspace, ENV_BYTES, scopes),
+        i * POOL_LIMIT, i * POOL_LIMIT + argspace.usable ÷ sizeof(Value), recspace, envspace, argspace,
+        interned, scopes, Table{OpenSlot}(sizes.open), Table{OpenSlot}(sizes.wideopen),
+        Table{ScopeSlot}(sizes.terms), Table{ScopeSlot}(sizes.terms),
+        Table{PairSlot}(sizes.pairs), Table{PairSlot}(sizes.pairs), BigInt[],
+    )
 end
-function scratchtables()
-    return ValueTables(SCRATCH_SIZES)
-end
-# Empty the keyed memos; `clear!` continues with the scope-keyed tables.
-function clearmemos!(t::ValueTables)
-    clear!(t.evals)
-    clear!(t.rules)
-    clear!(t.sorts)
-    clear!(t.nats)
-    clear!(t.checked)
-    clear!(t.inferred)
-    clear!(t.trims)
-    clear!(t.consts)
-    clear!(t.projs)
-    clear!(t.verdicts)
-    clear!(t.failures)
-    return clear!(t.locals)
-end
-function clearscopes!(t::ValueTables)
-    clear!(t.heads)
-    clear!(t.agrees)
-    clear!(t.closures)
-    clear!(t.alpha)
-    clear!(t.inferagrees)
-    clear!(t.envs)
-    clear!(t.insts)
-    return clear!(t.spines)
-end
-function clear!(t::ValueTables)
-    clearmemos!(t)
-    return clearscopes!(t)
-end
-# Recycle the keyed memos; `recycle!` continues with the scope-keyed tables.
-function recyclememos!(t::ValueTables)
-    recycle!(t.evals)
-    recycle!(t.rules)
-    recycle!(t.sorts)
-    recycle!(t.nats)
-    recycle!(t.checked)
-    recycle!(t.inferred)
-    recycle!(t.consts)
-    recycle!(t.projs)
-    recycle!(t.verdicts)
-    recycle!(t.failures)
-    return recycle!(t.locals)
-end
-function recyclescopes!(t::ValueTables)
-    clear!(t.heads)
-    clear!(t.agrees)
-    clear!(t.closures)
-    clear!(t.alpha)
-    clear!(t.trims)
-    clear!(t.inferagrees)
-    clear!(t.envs)
-    clear!(t.insts)
-    return recycle!(t.spines)
-end
-# Empty scratch tables after a group; see `recycle!` for a single table.
-function recycle!(t::ValueTables)
-    recyclememos!(t)
-    return recyclescopes!(t)
+function sharedarrays()
+    limits = (VALUE_LIMIT * REC_BYTES, VALUE_LIMIT * ENV_BYTES, POOL_LIMIT * sizeof(Value))
+    return map(bytes -> Space(2 * bytes, 0), limits)
 end
 
 # Interned lists of Int32 values. `lists[id]` is the list with identifier `id`
@@ -478,38 +342,23 @@ function growlists!(t::ListTable, lists::Vector{Vector{Int32}})
     return t.slots = slots
 end
 
-struct AlphaShape
-    shape::Int32
-    slots::Vector{Int32}
-end
-
-# Syntax-only cache: node IDs and their operands are append-only in an export.
-mutable struct AlphaCache
-    nodes::Dict{Int32, AlphaShape}
-    keys::ListTable
-    keylists::Vector{Vector{Int32}}
-    cells::Int
-    # Walk roots whose bounded build failed; filled lazily, never beyond ALPHA_FAILED_LIMIT.
-    failed::Set{Int32}
-end
-function AlphaCache()
-    return AlphaCache(Dict{Int32, AlphaShape}(), ListTable(), [Int32[]], 0, Set{Int32}())
-end
-
 Base.@kwdef mutable struct ExportEnv
     renovation::Bool = false
     const nameids::ExportIDs = ExportIDs()
     const levelids::ExportIDs = ExportIDs()
     const termids::ExportIDs = ExportIDs()
-    # Keep the load local to an agreement check. Hoisting this array across
-    # recursive operand evaluation would require an extra GC root per call.
-    masks::Vector{UInt64} = UInt64[]
+    # Expressions by ID with their variable masks and first copies, see `addcopies!`.
+    # The addresses never change, so readers of single elements use them directly.
+    const nodes::Column{Node} = Column{Node}(NODE_LIMIT)
+    const masks::Column{UInt64} = Column{UInt64}(NODE_LIMIT)
+    const reps::Column{UInt32} = Column{UInt32}(NODE_LIMIT)
+    const nodeptr::Ptr{Node} = nodes.ptr
+    const maskptr::Ptr{UInt64} = masks.ptr
+    const repptr::Ptr{UInt32} = reps.ptr
+    copies::Table{CopySlot} = Table{CopySlot}(1 << 12)
+    const packs::Ptr{UInt8} = pointer(PACKS)
     # Supports of the rare expressions whose support saturates `Node.packed`.
     const widesupports::Dict{Int32, Int32} = Dict{Int32, Int32}()
-    const nodes::Vector{Node} = Node[]
-    const alphacache::AlphaCache = AlphaCache()
-    # Syntax-only dependency windows; independent of semantic store epochs.
-    const dependencywindows::Dict{Tuple{Int32, Int}, UInt64} = Dict{Tuple{Int32, Int}, UInt64}()
     const names::Vector{Int32} = Int32[1]
     const parts::NamePool = NamePool()
     const fingerprints::Dict{Int32, String} = Dict()
@@ -521,6 +370,8 @@ Base.@kwdef mutable struct ExportEnv
     const argids::ListTable = ListTable()
     const literals::Vector{String} = String[]
     const numbers::Dict{Int32, Union{UInt64, BigInt}} = Dict()
+    # Type, body and parameters of recently checked declarations.
+    const validated::Table{OpenSlot} = Table{OpenSlot}(1 << 16)
     const declarations::NameTable{Declaration} = NameTable{Declaration}()
     const recursors::PooledTable{RecInfo} = PooledTable{RecInfo}()
     const structures::NameTable{StructInfo} = NameTable{StructInfo}()
@@ -529,9 +380,9 @@ Base.@kwdef mutable struct ExportEnv
     # Inductive family, parameter count and field count of each constructor.
     const constructors::NameTable{NTuple{3, Int32}} = NameTable{NTuple{3, Int32}}()
     # Irrelevant-argument masks by head constant and argument count, see `irrelevantargs`.
-    const irrelevant::Memo{ScopeSlot} = Memo{ScopeSlot}(1 << 10)
+    const irrelevant::Memo = Memo()
     # Declaration-derived non-proof tests and temporary argument-probe backoff.
-    const typeformers::Memo{ScopeSlot} = Memo{ScopeSlot}(1 << 10)
+    const typeformers::Memo = Memo()
     const probepenalty::Vector{UInt32} = UInt32[]
     nat::NTuple{3, Int32} = (0, 0, 0)
     bools::NTuple{3, Int32} = (0, 0, 0)
@@ -548,29 +399,54 @@ Base.@kwdef mutable struct ExportEnv
     intctors::NTuple{2, Int32} = (0, 0)
     const stringops::Vector{Int32} = Int32[]
     # Interned universe data shared by every value.
-    const substitutions::Memo{ScopeSlot} = Memo{ScopeSlot}(1 << 12)
+    const substitutions::Memo = Memo()
     const substs::Vector{Subst} = [Subst(NOLEVELS, NOLEVELS)]
-    const levelinsts::Memo{Entry} = Memo(1 << 12)
+    const levelinsts::Memo = Memo()
     const parameterlists::ListTable = ListTable()
     const parameterlistsbyid::Vector{Vector{Int32}} = [NOLEVELS]
-    store::Store = Store()
-    tables::ValueTables = ValueTables()
-    # Inductive and quotient groups own their values and never publish handles.
-    const scratch::ValueTables = scratchtables()
-    const scratchstore::Store = Store(1 << 12)
-    # Staging area for rehashing large tables in place.
-    const rehash::Space = Space()
+
+    # Value records, environments and arguments by handle or offset. They never move.
+    const arrays::NTuple{3, Space} = sharedarrays()
+    const recs::Ptr{UInt8} = arrays[1].base
+    const envs::Ptr{UInt8} = arrays[2].base
+    const args::Ptr{Value} = Ptr{Value}(arrays[3].base)
+    const durable::Store = Store(arrays, 0, DURABLE_SIZES)
+    const scratch::Store = Store(arrays, 1, SCRATCH_SIZES)
+    # The parts of the store in use, see `Store`.
+    base::Int32 = durable.base
+    count::Int32 = durable.count
+    valuelimit::Int32 = durable.valuelimit
+    nenvs::Int32 = durable.nenvs
+    envlimit::Int32 = durable.envlimit
+    nargs::Int = durable.nargs
+    poollimit::Int = durable.poollimit
+    recspace::Space = durable.recspace
+    envspace::Space = durable.envspace
+    argspace::Space = durable.argspace
+    interned::Table{UInt64} = durable.interned
+    scopes::Table{UInt32} = durable.scopes
+    open::Table{OpenSlot} = durable.open
+    wideopen::Table{OpenSlot} = durable.wideopen
+    closed::Table{ScopeSlot} = durable.closed
+    insts::Table{ScopeSlot} = durable.insts
+    verdicts::Table{PairSlot} = durable.verdicts
+    failures::Table{PairSlot} = durable.failures
+    bignats::Vector{BigInt} = durable.bignats
+    scratching::Bool = false
+
     # Checking state.
     const stack::Stack{Value} = Stack{Value}()
     const exprstack::Stack{Int32} = Stack{Int32}()
+    # The types of the open binders, outermost first.
+    const scope::Memory{Value} = Memory{Value}(undef, SCOPE_LIMIT)
     depth::Int = 0
     fuel::Int = 0
-    alpha::Bool = false
+    # Set once a declaration has used up its first steps.
+    expensive::Bool = false
     itehead::Int32 = 0
     probefuel::Int = -1
     # A second congruence probe may compare projection wrappers before their arguments.
     projectionretry::Bool = false
-    samefuel::Int = 0
     paramsid::Int32 = 1
     params::Vector{Int32} = NOLEVELS
     nomemo::Bool = false
@@ -578,12 +454,79 @@ Base.@kwdef mutable struct ExportEnv
     const unsafenames::Set{Int32} = Set{Int32}()
     deferred::String = ""
 end
+# Copy the parts of the store in use to `store` or back.
+@generated function keepstore!(store::Store, e::ExportEnv)
+    names = filter(!=(:base), fieldnames(Store))
+    return Expr(:block, (:(store.$name = e.$name) for name in names)..., :nothing)
+end
+@generated function usestore!(e::ExportEnv, store::Store)
+    return Expr(:block, (:(e.$name = store.$name) for name in fieldnames(Store))..., :nothing)
+end
+
+# Make room for more values, in the array and in the table that interns them.
+@noinline function growvalues!(e::ExportEnv)
+    used = Int(e.count - e.base)
+    if 2 * (used + 1) > capacity(e.interned)
+        growinterned!(e)
+    end
+    ensure!(e.recspace, (used + 2 + SENTINELS) * REC_BYTES)
+    e.valuelimit = handlelimit(e.base, e.recspace, REC_BYTES, e.interned)
+    return nothing
+end
+@noinline function growenvs!(e::ExportEnv)
+    used = Int(e.nenvs - e.base)
+    if 2 * (used + 1) > capacity(e.scopes)
+        growscopes!(e, e.base)
+    end
+    ensure!(e.envspace, (used + 2 + SENTINELS) * ENV_BYTES)
+    e.envlimit = handlelimit(e.base, e.envspace, ENV_BYTES, e.scopes)
+    return nothing
+end
+# The first slot of the argument pool that belongs to the store in use.
+@inline argstart(e::ExportEnv)::Int = Int((Ptr{Value}(e.argspace.base) - e.args) ÷ sizeof(Value)) % Int
+@noinline function growargs!(e::ExportEnv, n::Int)
+    start = argstart(e)
+    ensure!(e.argspace, (e.nargs - start + n) * sizeof(Value))
+    e.poollimit = start + e.argspace.usable ÷ sizeof(Value)
+    return nothing
+end
+
+# Forget every value of the store in use, with its caches.
+function emptystore!(e::ExportEnv)
+    foreach(clear!, (e.interned, e.scopes))
+    foreach(clear!, (e.open, e.wideopen, e.closed, e.insts, e.verdicts, e.failures))
+    e.count, e.nenvs, e.nargs = e.base, e.base, argstart(e)
+    empty!(e.bignats)
+    return nothing
+end
+# Replace the tables of the store in use that outgrew their first sizes, so that later users do not clear them.
+function shrinktables!(e::ExportEnv, sizes)
+    if capacity(e.interned) > SHRINK_FACTOR * sizes.values
+        release!(e.interned)
+        e.interned = Table{UInt64}(sizes.values)
+        e.valuelimit = handlelimit(e.base, e.recspace, REC_BYTES, e.interned)
+    end
+    if capacity(e.scopes) > SHRINK_FACTOR * sizes.scopes
+        release!(e.scopes)
+        e.scopes = Table{UInt32}(sizes.scopes)
+        e.envlimit = handlelimit(e.base, e.envspace, ENV_BYTES, e.scopes)
+    end
+    return nothing
+end
+# Replace the caches of the store in use by wide ones.
+function widencaches!(e::ExportEnv)
+    foreach(release!, (e.open, e.wideopen, e.closed, e.insts, e.verdicts, e.failures))
+    e.open, e.wideopen = Table{OpenSlot}(WIDE_SIZES.open), Table{OpenSlot}(WIDE_SIZES.wideopen)
+    e.closed, e.insts = Table{ScopeSlot}(WIDE_SIZES.terms), Table{ScopeSlot}(WIDE_SIZES.terms)
+    e.verdicts, e.failures = Table{PairSlot}(WIDE_SIZES.pairs), Table{PairSlot}(WIDE_SIZES.pairs)
+    return nothing
+end
 
 @inline function exprfacts(e::ExportEnv, id::Integer)::ExprFacts
-    n = @inbounds e.nodes[id]
+    n = termnode(e, id)
     packed = n.packed >> 2
     support = packed == SUPPORT_SATURATED ? widesupport(e, id) : Int32(packed)
-    return ExprFacts(@inbounds(e.masks[id]), support, leveldependent(n))
+    return ExprFacts(unsafe_load(e.maskptr, id), support, leveldependent(n))
 end
 @noinline widesupport(e::ExportEnv, id::Integer)::Int32 = e.widesupports[Int32(id)]
 # Record the facts of the next expression; its node must carry them in `withflags`.

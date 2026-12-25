@@ -2,176 +2,101 @@
 # are inlined where the cycle calls them as macros; the others are ordinary functions. They precede
 # the cycle so that its functions can use the macros.
 
-@cycleinline force(e::ExportEnv, v::Value)::Value = isdelayed(e, v) ? forcedelayed(e, v) : v
+# Keys of `OpenSlot` and of the table of closed expressions: the first copy in the low half, and the
+# substitution above it. A type is kept under the substitution with one of these marks. A checked one
+# depends on the declared universe parameters, whose list takes the place of the substitution.
+const INFERRED = Int32(1) << 29
+const CHECKED = Int32(1) << 30
+@inline copykey(q::UInt32, mode::Int32)::UInt64 = UInt64(q) | UInt64(mode % UInt32) << 32
+@inline evalkey(e::ExportEnv, id::Int32, mode::Int32)::UInt64 = copykey(firstcopy(e, id), mode)
 
-# Whether two environments agree on every slot that expression `id`, with node `n`, reads.
-@inline function readsagree(e::ExportEnv, previous::Env, env::Env, id::Int32, n::Node)::Bool
-    if nodesupport(n) <= 64
-        return agree(e, previous, env, @inbounds e.masks[id])
-    end
-    return deepagree(e, previous, env, id, exprfacts(e, id))
+# A wide expression keeps its last two scopes beside a hint from the first variable it reads.
+@inline function wideindex(e::ExportEnv, key::UInt64, hint::UInt64)::UInt64
+    return mix(scopehash(key), hint) & e.wideopen.mask
 end
-@inline function evalopenagrees(e::ExportEnv, id::Int32, env::Env, key::UInt64, slot::Int, last::UInt64)::Bool
-    # Only called after a full-key match. Initialized empty slots have
-    # key zero, and every evaluation key contains a positive node ID.
-    previous = Env(last >> 32)
-    if previous == env
-        return true
+# The value stored under `x` if it is for `key`, and the scope agrees with the stored one.
+@inline function widehit(
+        e::ExportEnv, x::OpenSlot, key::UInt64, hint::UInt64, id::Int32, env::Env
+    )::Value
+    if x.key != key || x.hi != hint
+        return NONE
     end
-    if readsagree(e, previous, env, id, termnode(e, id))
-        @inbounds e.tables.agrees.entries[slot] = ScopeSlot(key, word(env) << 32 | (last & 0xffffffff))
-        return true
+    if x.lo == (word(env) | UInt64(id % UInt32) << 32)
+        return Value(x.val)
     end
-    return false
+    return wideslow(e, x, id, env)
 end
-@noinline function evalopenalpha(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
-    known, alphakey, slot = alphalookup(e, id, env, sub, ALPHA_EVAL)
-    if !(isnone(known))
-        return known
+# `x.hi` holds the value of the first variable the stored expression reads, or zero when its mask is not exact.
+@noinline function wideslow(e::ExportEnv, x::OpenSlot, id::Int32, env::Env)::Value
+    if iszero(x.hi)
+        return NONE
     end
-    tick!(e)
-    v = evalspine(e, id, env, sub)
-    return alpharemember!(e, alphakey, slot, id, env, v)
+    m = nodemask(e, id)
+    if word(envget(e, env, trailing_zeros(m) % Int32)) != x.hi
+        return NONE
+    end
+    stored = Int32(x.lo >> 32)
+    scope = Env(x.lo % UInt32)
+    return samevalues(e, scope, nodemask(e, stored), env, m) ? Value(x.val) : NONE
 end
-# Whether two environments hold the same values in the slots named by `mask`.
-@inline function agree(e::ExportEnv, a::Env, b::Env, mask::UInt64)::Bool
-    envs = e.store.envs
-    while (mask != 0 && a != b)
-        if (isempty(a) || isempty(b))
-            return false
-        end
-        ra, rb = (@inbounds envs[slotindex(a)]), (@inbounds envs[slotindex(b)])
-        if mask & 3 == 0
-            # A shared tail implies a shared skip link, including two empty tails.
-            if xor(isempty(ra.tail), isempty(rb.tail))
-                return false
-            end
-            a, b, mask = ra.skip, rb.skip, mask >> 2
-        elseif isodd(mask) && ra.head != rb.head
-            return false
-        else
-            a, b, mask = ra.tail, rb.tail, mask >> 1
-        end
-    end
-    return true
+# The first variable's value, which a wide expression's cached result is indexed by, or zero when its mask
+# is not exact.
+@inline function widehintof(e::ExportEnv, id::Int32, env::Env)::UInt64
+    n = termnode(e, id)
+    return exactmask(n) ? word(envget(e, env, trailing_zeros(nodemask(e, id)) % Int32)) : UInt64(0)
 end
-
-# Aligned windows of free de Bruijn indices. The first window uses the
-# existing conservative mask; deeper windows are computed lazily from syntax.
-# A bounded traversal prevents deeply nested terms from exhausting the stack.
-# Saturation on that boundary can only cause extra environment comparisons.
-const DEPENDENCY_DEPTH_LIMIT = 256
-function dependencywindow(e::ExportEnv, id::Int32, base::Int, depth::Int)::UInt64
-    f = exprfacts(e, id)
-    if base >= f.support
-        return UInt64(0)
+# What the wide expression `id` gave where its variables stood for the same values, or NONE.
+@inline function recallwide(e::ExportEnv, key::UInt64, hint::UInt64, id::Int32, env::Env)::Value
+    i = wideindex(e, key, hint)
+    v = widehit(e, unsafe_load(slotptr(e.wideopen, i)), key, hint, id, env)
+    return isnone(v) ? widehit(e, unsafe_load(slotptr(e.wideopen, i ⊻ 1)), key, hint, id, env) : v
+end
+@inline function recordwide!(
+        e::ExportEnv, key::UInt64, hint::UInt64, id::Int32, env::Env, v::Value
+    )
+    i = wideindex(e, key, hint)
+    last = unsafe_load(slotptr(e.wideopen, i))
+    if last.key == key && last.hi == hint
+        unsafe_store!(slotptr(e.wideopen, i ⊻ 1), last)
     end
-    if base == 0
-        return f.mask
-    end
-    if depth == 0
-        return typemax(UInt64) >> max(0, 64 - (Int(f.support) - base))
-    end
-    key = (id, base)
-    cached = get(e.dependencywindows, key, nothing)
-    if !(isnothing(cached))
-        return cached
-    end
-    mask = syntaxwindow(e, @inbounds(e.nodes[id]), base, depth - 1)
-    e.dependencywindows[key] = mask
-    return mask
+    unsafe_store!(
+        slotptr(e.wideopen, i),
+        OpenSlot(key, word(env) | UInt64(id % UInt32) << 32, hint, word(v))
+    )
+    return nothing
 end
 
-# Compute an aligned dependency window for one node once its children can be queried.
-function syntaxwindow(e::ExportEnv, n::Node, base::Int, next::Int)::UInt64
-    return if n.tag == Bound
-        i = Int(n.a) - base
-        0 <= i < 64 ? UInt64(1) << i : UInt64(0)
-    elseif n.tag == App
-        dependencywindow(e, n.a, base, next) | dependencywindow(e, n.b, base, next)
-    elseif n.tag == Lam || n.tag == Pi
-        dependencywindow(e, n.a, base, next) | binderwindow(e, n.b, base, next)
-    elseif n.tag == LetTerm
-        dependencywindow(e, n.a, base, next) | dependencywindow(e, n.b, base, next) | binderwindow(e, n.c, base, next)
-    elseif n.tag == Proj
-        dependencywindow(e, n.c, base, next)
-    elseif n.tag == Annot
-        dependencywindow(e, n.a, base, next)
-    else
-        UInt64(0)
+# The value of an expression whose variables stand for `lo` and `hi`; `q` is its first copy.
+@cycleinline function evalvalues(e, id, q, env, sub, lo, hi)
+    key = copykey(q, sub)
+    slot = openslot(e.open, key, lo, hi)
+    x = unsafe_load(slot)
+    if x.key == key && x.lo == lo && x.hi == hi
+        return Value(x.val)
     end
+    return evalopenmiss(e, id, env, sub, slot, lo, hi, key)
 end
-
-# The body has one additional local, so its window is shifted across the
-# boundary between two aligned windows.
-function binderwindow(e::ExportEnv, id::Int32, base::Int, depth::Int)::UInt64
-    return (dependencywindow(e, id, base, depth) >> 1) | (dependencywindow(e, id, base + 64, depth) << 63)
-end
-
-function deepagree(e::ExportEnv, previous::Env, env::Env, id::Int32, f::ExprFacts)::Bool
-    if !(f.support <= envsize(e, previous) && f.support <= envsize(e, env))
-        return false
-    end
-    for base in 0:64:(Int(f.support) - 1)
-        if previous == env
-            return true
-        end
-        mask = dependencywindow(e, id, base, DEPENDENCY_DEPTH_LIMIT)
-        if !(iszero(mask) || agree(e, previous, env, mask))
-            return false
-        end
-        if base + 64 < f.support
-            previous = skipwindow(e, previous)
-            env = skipwindow(e, env)
-        end
-    end
-    return true
-end
-
-# Move 32 environment links down: the next aligned window of 64 slots.
-function skipwindow(e::ExportEnv, env::Env)::Env
-    for _ in 1:32
-        env = envrec(e, env).skip
-    end
-    return env
-end
-
-# Reuse the last value if the current scope agrees on every slot the application
-# reads. Remember this scope so a repeated visit can skip the agreement check.
+# The value of an expression with loose variables. `sub` is the identity if the expression ignores it.
 @cycleinline function evalopen(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
-    key = nodeword(id, sub)
-    m = e.tables.agrees
-    slot = scopeslot(m, scopehash(key))
-    entry = @inbounds m.entries[slot]
-    if entry.key == key && evalopenagrees(e, id, env, key, slot, entry.val)
-        return Value(entry.val % UInt32)
+    q = firstcopy(e, id)
+    if q >= WIDE
+        return evalwide(e, id, env, sub)
     end
-    return evalopenmiss(e, env, key, slot)
+    lo, hi = readvalues(e, env, nodemask(e, id))
+    return @evalvalues(e, id, q, env, sub, lo, hi)
 end
-
-# Bound variables and open applications have separate evaluation paths.
-# All remaining expressions share this exact-key lookup.
-@cycleinline function evalcached(e, id, env, s)
-    key = EnvKey(id, s, env)
-    h = keyhash(key)
-    known = getvalue(e, Val(:evals), key, h)
-    if !(isnone(known))
-        return known
-    end
-    return evalmiss(e, id, env, s, key, h)
+@cycleinline function evalclosed(e::ExportEnv, id::Int32, sub::Int32)::Value
+    key = evalkey(e, id, sub)
+    known = fetchkey(e.closed, key)
+    return iszero(known) ? evalclosedmiss(e, id, sub, key) : Value(known)
 end
 # The value of expression `id` in a scope; `n` is its node.
 @cycleinline function evaluate(e::ExportEnv, id::Int32, env::Env, sub::Int32, n::Node)::Value
     if n.tag == Bound
         return envget(e, env, n.a)
     end
-    s = leveldependent(n) ? sub : IDSUB
-    if isclosed(n)
-        env = EMPTY
-    elseif n.tag == App
-        return @evalopen(e, id, env, s)
-    end
-    return @evalcached(e, id, env, s)
+    s = substitutionof(n, sub)
+    return isclosed(n) ? @evalclosed(e, id, s) : @evalopen(e, id, env, s)
 end
 @cycleinline function evaluate(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
     n = termnode(e, id)
@@ -180,7 +105,7 @@ end
 
 @cycleinline function instdependent(e::ExportEnv, p::Value, arg::Value)::Value
     key = nodeword(ordinal(p), ordinal(arg))
-    known = memoget(e.tables.insts, key, scopehash(key))
+    known = fetchkey(e.insts, key)
     return iszero(known % UInt32) ? newinst(e, p, arg, key) : Value(known)
 end
 # An untyped Pi caches its argument-independent result in the core column.
@@ -246,42 +171,6 @@ end
         return false
     end
     return sameheads(e, apphead(e, t), apphead(e, s)) && @argseq(e, t, s)
-end
-
-@cycleinline function sameconversionarg(e::ExportEnv, a::Value, b::Value)::Bool
-    if !(isapp(e, a) && isapp(e, b))
-        return same(e, a, b)
-    end
-    if e.samefuel <= 0
-        return false
-    end
-    key = orderedpair(a, b)
-    if getflag(e, Val(:verdicts), key, keyhash(key)) == 1
-        e.samefuel -= 1
-        return true
-    end
-    return sameconversion(e, a, b)
-end
-
-# Neither comparison grows the store; only conversion reuses nested positive verdicts.
-@cycleinline function samespine(e::ExportEnv, a::Rec, b::Rec, conversion::Bool)::Bool
-    if !(a.c == b.c && same(e, Value(a.a), Value(b.a)))
-        return false
-    end
-    for i in 1:(a.c)
-        args = e.store.args
-        x, y = @inbounds args[a.b + i], args[b.b + i]
-        if x != y && !(conversion ? @sameconversionarg(e, x, y) : same(e, x, y))
-            return false
-        end
-    end
-    return true
-end
-@cycleinline function samebinder(e::ExportEnv, a::Rec, b::Rec)::Bool
-    if !(a.pi == b.pi && a.typed == b.typed && a.a == b.a && a.d == b.d)
-        return false
-    end
-    return same(e, Value(a.b), Value(b.b)) && sameenv(e, Env(a.c), Env(b.c))
 end
 
 # Compare against the last form unfolded on the opposite side. Equality there

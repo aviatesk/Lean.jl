@@ -1,6 +1,6 @@
-# Evaluation to semantic values. Arguments are evaluated eagerly. Most
-# terms are memoized by expression, universe substitution and environment.
-# Open applications keep the last result and reuse it in agreeing scopes.
+# Evaluation to semantic values. Arguments are evaluated eagerly. Results are
+# kept by the first copy of an expression, the universe substitution and what
+# its variables stand for, see `OpenSlot`.
 
 # A lexical scope for callers that evaluate whole declarations.
 # Substitutions are passed by identifier; 1 is the identity.
@@ -12,7 +12,14 @@ const IDSUB = Int32(1)
 function scope(e::ExportEnv, params::Int32, levels::Int32)
     return Scope(EMPTY, substitution(e, params, levels))
 end
-evaluate(e::ExportEnv, id::Integer, s::Scope)::Value = @evaluate(e, Int32(id), s.env, s.sub)
+evaluate(e::ExportEnv, id::Integer, s::Scope)::Value = @evaluate(e, rooted(e, id, s.env), s.env, s.sub)
+# An expression that enters the checker. It must be closed, see `EnvRec`.
+function rooted(e::ExportEnv, id::Integer, env::Env)::Int32
+    if isempty(env) && !isclosed(termnode(e, id))
+        reject("free de Bruijn index")
+    end
+    return Int32(id)
+end
 
 # The interned identifier of a universe argument list. The list is copied
 # when first interned, so callers may pass a scratch buffer.
@@ -24,15 +31,13 @@ function substitution(e::ExportEnv, params::Int32, levels::Int32)::Int32
     if params == 1 && levels == 1
         return IDSUB
     end
-    key = nodeword(params, levels)
-    h = scopehash(key)
-    known = memoget(e.substitutions, key, h)
+    known = memoget(e.substitutions, nodeword(params, levels))
     if !(iszero(known))
         return known % Int32
     end
-    return newsubstitution(e, params, levels, key, h)
+    return newsubstitution(e, params, levels)
 end
-@noinline function newsubstitution(e::ExportEnv, p::Int32, l::Int32, key::UInt64, h::UInt64)::Int32
+@noinline function newsubstitution(e::ExportEnv, p::Int32, l::Int32)::Int32
     params = @inbounds e.parameterlistsbyid[p]
     levels = levellist(e, l)
     if !(length(params) == length(levels))
@@ -42,11 +47,12 @@ end
         id = IDSUB
     else
         id = Int32(length(e.substs) + 1)
+        if id >= INFERRED
+            decline("universe substitution limit")
+        end
         push!(e.substs, Subst(params, levels))
     end
-    if memoput!(e.substitutions, key, h, UInt64(id))
-        growfield!(e, Val(:substitutions))
-    end
+    memoput!(e.substitutions, nodeword(p, l), UInt64(id))
     return id
 end
 # Parameters missing from the substitution denote themselves.
@@ -69,16 +75,12 @@ function instantiate(e::ExportEnv, levels::Int32, sub::Int32)::Int32
     if sub == IDSUB
         return levels
     end
-    key = (nodeword(levels, sub), UInt32(0))
-    h = keyhash(key)
-    known = memoget(e.levelinsts, key, h)
+    known = memoget(e.levelinsts, nodeword(levels, sub))
     if !(iszero(known))
         return known % Int32
     end
     r = instantiatelist(e, levels, sub)
-    if memoput!(e.levelinsts, key, h, r % UInt32)
-        growfield!(e, Val(:levelinsts))
-    end
+    memoput!(e.levelinsts, nodeword(levels, sub), UInt64(r))
     return r
 end
 function instantiatelist(e::ExportEnv, levels::Int32, sub::Int32)::Int32
@@ -102,52 +104,24 @@ end
 instantiatelevel(e::ExportEnv, level::Int32, sub::Int32)::Int32 =
     sub == IDSUB ? level : instantiate(e.universes, level, e.substs[sub])
 
-function mksort(e::ExportEnv, level::Int32)::Value
-    key = UInt64(reinterpret(UInt32, level))
-    h = scopehash(key)
-    known = getvalue(e, Val(:sorts), key, h)
-    if !(isnone(known))
-        return known
-    end
-    return putvalue!(e, Val(:sorts), key, h, newvalue!(e, Rec(KSORT, false, level)))
-end
+mksort(e::ExportEnv, level::Int32)::Value = intern!(e, Rec(KSORT | FLAG_SHUT, level))
 function mknat(e::ExportEnv, n::Union{UInt64, BigInt})::Value
     if n isa BigInt
         return n <= typemax(UInt64) ? mknat(e, UInt64(n)) : mkbignat(e, n)
     end
-    h = scopehash(n)
-    known = getvalue(e, Val(:nats), n, h)
-    if !(isnone(known))
-        return known
-    end
-    r = Rec(KNAT, false, reinterpret(Int32, UInt32(n >> 32)), reinterpret(Int32, UInt32(n & 0xffffffff)))
-    return putvalue!(e, Val(:nats), n, h, newvalue!(e, r))
+    return intern!(e, Rec(KNAT | FLAG_SHUT, (n >> 32) % Int32, n % Int32))
 end
 function mkbignat(e::ExportEnv, n::BigInt)::Value
-    push!(e.store.bignats, n)
-    return newvalue!(e, Rec(KBIGNAT, false, length(e.store.bignats)))
+    push!(e.bignats, n)
+    return newvalue!(e, Rec(KBIGNAT | FLAG_SHUT, length(e.bignats)))
 end
-function mkconst(e::ExportEnv, name::Int32, levels::Int32)::Value
-    key = nodeword(name, levels)
-    h = scopehash(key)
-    known = getvalue(e, Val(:consts), key, h)
-    if !(isnone(known))
-        return known
-    end
-    return newconst(e, name, levels, key, h)
-end
-@noinline newconst(e::ExportEnv, name::Int32, levels::Int32, key::UInt64, h::UInt64)::Value =
-    putvalue!(e, Val(:consts), key, h, newvalue!(e, Rec(KCONST, false, name, levels)))
+mkconst(e::ExportEnv, name::Int32, levels::Int32)::Value = intern!(e, Rec(KCONST | FLAG_SHUT, name, levels))
 function mkconst(e::ExportEnv, name::Integer, levels::Vector{Int32})
     return mkconst(e, Int32(name), levelsid(e, levels))
 end
 # A fresh local, distinct from every other value.
-mkvar(e::ExportEnv, depth::Integer, ty::Value)::Value = newvalue!(e, Rec(KVAR, true, depth, ordinal(ty)))
-mkstring(e::ExportEnv, literal::Int32)::Value = newvalue!(e, Rec(KSTR, false, literal))
-function mkbinder(e::ExportEnv, pi::Bool, typed::Bool, body::Int32, dom::Value, env::Env, sub::Int32)::Value
-    open = isopen(e, dom) || isopen(e, env)
-    return internclosure!(e, Rec(KBINDER, open, pi, typed, body, ordinal(dom), ordinal(env), sub))
-end
+mkvar(e::ExportEnv, depth::Integer, ty::Value)::Value = newvalue!(e, Rec(KVAR | FLAG_OPEN, depth, ordinal(ty)))
+mkstring(e::ExportEnv, literal::Int32)::Value = intern!(e, Rec(KSTR | FLAG_SHUT, literal))
 
 # A projection of a constructor application selects the field directly.
 function mkproj(e::ExportEnv, name::Int32, index::Int32, source::Value)::Value
@@ -155,207 +129,43 @@ function mkproj(e::ExportEnv, name::Int32, index::Int32, source::Value)::Value
     if !(isnone(field))
         return field
     end
-    key = ProjKey(source, name, index)
-    h = keyhash(key)
-    known = getvalue(e, Val(:projs), key, h)
-    if !(isnone(known))
-        return known
-    end
-    v = newvalue!(e, Rec(KPROJ, isopen(e, source), name, index, ordinal(source)))
-    return putvalue!(e, Val(:projs), key, h, v)
+    return intern!(e, Rec(UInt32(KPROJ), name, index, ordinal(source)))
 end
 function ctorfield(e::ExportEnv, name::Int32, index::Int32, v::Value)::Value
-    if !(isapp(e, v))
+    r = rec(e, v)
+    if r.kind != KAPP
         return NONE
     end
-    head = apphead(e, v)
-    if !(isconst(e, head))
+    head = rec(e, Value(r.a))
+    if head.kind != KCONST
         return NONE
     end
     st = get(e.structures, name, nothing)
-    if isnothing(st)
-        return NONE
-    end
-    if !(constname(e, head) == st.ctor)
+    if isnothing(st) || head.a != st.ctor
         return NONE
     end
     i = st.nparams + index + 1
-    return i <= nargs(e, v) ? argument(e, v, i) : NONE
+    return i <= r.count ? argument(e, v, i) : NONE
 end
 
-@inline function pushenv(e::ExportEnv, env::Env, v::Value)::Env
-    known, slot = envlookup(e.tables.envs, e.store.envs, v, env)
-    if !(iszero(known))
-        return Env(known)
-    end
-    return newenv(e, env, v, slot)
+# The domain of a binder value, evaluated when it is first needed.
+@cycleinline function binderdom(e::ExportEnv, v::Value)::Value
+    known = load(Value, recptr(e, v), FIELD_DOMAIN)
+    return isnone(known) ? evaldomain!(e, v) : known
 end
-@inline function newenv(e::ExportEnv, env::Env, v::Value, slot::Int)::Env
-    tail = isempty(env) ? EMPTY_ENV_REC : envrec(e, env)
-    sizeopen = tail.sizeopen + Int32(1)
-    if sizeopen >= 0 && isopen(e, v)
-        (sizeopen |= typemin(Int32))
-    end
-    node = newenv!(e, EnvRec(v, env, tail.tail, sizeopen))
-    if envinsert!(e.tables.envs, slot, word(node) % UInt32)
-        growenvtable!(e)
-    end
-    return node
+@noinline function evaldomain!(e::ExportEnv, v::Value)::Value
+    r = rec(e, v)
+    dom = @evaluate(e, termnode(e, r.a).a, Env(r.c), bindersub(e, v))
+    store!(recptr(e, v), dom, FIELD_DOMAIN)
+    return dom
 end
-@noinline function growenvtable!(e::ExportEnv)
-    grow!(e.tables.envs, e.rehash, e.store.envs)
-    return release!(e.rehash)
-end
-# Keep only the slots expression `id` reads, so closures that agree on them
-# share one environment. Unread slots below the deepest read hold UNUSED.
-function trim(e::ExportEnv, env::Env, id::Int32)::Env
-    support = nodesupport(termnode(e, id))
-    if support == 0
-        return EMPTY
-    end
-    if isempty(env)
-        reject("free de Bruijn index")
-    end
-    if support > 64
-        return env
-    end
-    mask = @inbounds e.masks[id]
-    if completemask(mask) && envsize(e, env) == support
-        return env
-    end
-    return trimmed(e, env, mask)
-end
-# A complete mask is one run of ones starting at slot zero, including all 64 bits.
-completemask(mask::UInt64)::Bool = iszero(mask & (mask + UInt64(1)))
-# `env` restricted to the slots named by `mask`, whose highest bit is the
-# deepest slot read. Each suffix is memoized, so siblings share their tails.
-function trimmed(e::ExportEnv, env::Env, mask::UInt64)::Env
-    node = envrec(e, env)
-    if mask <= 1
-        return trimlast(e, env, node, mask)
-    elseif completemask(mask) && envsize(node) == count_ones(mask)
-        return env
-    end
-    key = TrimKey(env, mask)
-    h = keyhash(key)
-    known = getenv(e, Val(:trims), key, h)
-    if !(isempty(known))
-        return known
-    end
-    if isempty(node.tail)
-        reject("free de Bruijn index")
-    end
-    inner = trimmed(e, node.tail, mask >> 1)
-    r = rebuildenv(e, env, node, inner, isodd(mask) ? node.head : UNUSED)
-    return putenv!(e, Val(:trims), key, h, r)
-end
-# A previously trimmed slot may already hold UNUSED. Preserve the original link in either case.
-@inline function rebuildenv(e, env, node, tail, head)
-    return (tail == node.tail && head == node.head) ? env : pushenv(e, tail, head)
-end
-# The trimmed environment when the mask has a single remaining slot.
-function trimlast(e::ExportEnv, env::Env, node::EnvRec, mask::UInt64)::Env
-    if isodd(mask) && isempty(node.tail)
-        return env
-    end
-    return pushenv(e, EMPTY, isodd(mask) ? node.head : UNUSED)
+# The Pi type of lambda expression `id`, or of a lambda value with that expression: its codomain is
+# the type of the body.
+function lambdatype(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
+    return internclosure!(e, KBINDER | FLAG_PI | FLAG_TYPED, id, env, sub)
 end
 
-# Constant nodes are closed but may depend on the universe substitution.
-@inline function evalconsthead(e::ExportEnv, id::Int32, n::Node, sub::Int32)::Value
-    s = leveldependent(n) ? sub : IDSUB
-    key = nodeword(id, s)
-    h = scopehash(key)
-    last = memoget(e.tables.heads, key, h)
-    if last != 0
-        return Value(last)
-    end
-    return rememberhead!(e, n, s, key, h)
-end
-@noinline function rememberhead!(e, n, s, key, h)
-    tick!(e)
-    v = mkconst(e, n.a, instantiate(e, n.b, s))
-    scopeput!(e.tables.heads, key, h, word(v))
-    return v
-end
-# The memo key of expression `id` in a scope, and its hash. A closed
-# expression ignores the environment; a level-independent one ignores the
-# substitution.
-function evalkey(n::Node, id::Int32, env::Env, sub::Int32)
-    s = leveldependent(n) ? sub : IDSUB
-    closed = isclosed(n)
-    if !(closed || !isempty(env))
-        reject("free de Bruijn index")
-    end
-    key = closed ? ClosedKey(id, s) : EnvKey(id, s, env)
-    return key, keyhash(key)
-end
-@cycleinline function closure(e::ExportEnv, n::Node, env::Env, sub::Int32, pi::Bool)::Value
-    dom = pi ? @evaluate(e, n.a, env, sub) : delayed(e, n.a, env, sub)
-    parent = (pi && nodesupport(termnode(e, n.b)) <= 1) ? EMPTY : env
-    return mkbinder(e, pi, false, n.b, dom, parent, sub)
-end
-
-@cycleinline function evalnode(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32)::Value
-    tick!(e)
-    if n.tag == App
-        return evalspine(e, id, env, sub)
-    end
-    if (n.tag == Lam || n.tag == Pi)
-        return @closure(e, n, env, sub, n.tag == Pi)
-    end
-    if n.tag == Proj
-        return mkproj(e, n.a, n.b, @evaluate(e, n.c, env, sub))
-    end
-    if n.tag == LetTerm
-        value = readszero(termnode(e, n.c)) ? @evaluate(e, n.b, env, sub) : UNUSED
-        return @evaluate(e, n.c, pushenv(e, env, value), sub)
-    end
-    if n.tag == Annot
-        return @evaluate(e, n.a, env, sub)
-    end
-    return evalleaf(e, n, sub)
-end
-# Open lambdas are cached only in their canonical, trimmed scope. The raw
-# lookup in `evaluate` still avoids trimming when that scope is already canonical.
-@cycleinline function evallambdatrimmed(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, key::Key, h::UInt64)
-    inner = trim(e, env, id)
-    if inner != env
-        key = EnvKey(id, sub, inner)
-        h = keyhash(key)
-        known = getvalue(e, Val(:evals), key, h)
-        if !(isnone(known))
-            return known
-        end
-    end
-    tick!(e)
-    return putvalue!(e, Val(:evals), key, h, @closure(e, n, inner, sub, false))
-end
-
-# `env` and `sub` are already normalized for this expression's support.
-@noinline function evalmiss(e::ExportEnv, id::Int32, env::Env, sub::Int32, key::Key, h::UInt64)::Value
-    n = termnode(e, id)
-    if !(isclosed(n) || !isempty(env))
-        reject("free de Bruijn index")
-    end
-    if !isclosed(n) && n.tag == Lam
-        if alphaactive(e)
-            return evallambdaalpha(e, id, n, env, sub, key, h)
-        end
-        return @evallambdatrimmed(e, id, n, env, sub, key, h)
-    end
-    v = @evalnode(e, id, n, env, sub)
-    return putvalue!(e, Val(:evals), key, h, v)
-end
-
-@noinline function evallambdaalpha(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, key::Key, h::UInt64)::Value
-    known, alphakey, slot = alphalookup(e, id, env, sub, ALPHA_EVAL)
-    if !(isnone(known))
-        return known
-    end
-    v = evallambdatrimmed(e, id, n, env, sub, key, h)
-    return alpharemember!(e, alphakey, slot, id, env, v)
-end
+@inline substitutionof(n::Node, sub::Int32)::Int32 = leveldependent(n) ? sub : IDSUB
 
 # Constants, sorts and literals; kept out of line with their allocations.
 @noinline function evalleaf(e::ExportEnv, n::Node, sub::Int32)::Value
@@ -393,11 +203,9 @@ end
 @cycleinline function evalarg(e, n, env, sub)
     if n.c > 0
         return envget(e, env, n.c - Int32(1))
-    elseif n.c >= -2
-        return @evalopen(e, n.b, env, n.c == -1 ? sub : IDSUB)
     end
     s = iszero(n.c & LEVELDEP) ? IDSUB : sub
-    return @evalcached(e, n.b, iszero(n.c & CLOSED) ? env : EMPTY, s)
+    return iszero(n.c & CLOSED) ? @evalopen(e, n.b, env, s) : @evalclosed(e, n.b, s)
 end
 # `ite α c h t f` of the validated prelude `ite` evaluates only the branch its instance selects,
 # when the instance reduces to a constructor within a small budget. NONE means evaluate normally.
@@ -470,61 +278,68 @@ function iteinstance(e::ExportEnv, value::Value)::Value
         if !(isnone(known))
             return known
         end
-    elseif !isdelayed(e, value)
+    else
         return value
     end
     return iteinstanceprobe(e, value)
 end
 function iteinstanceprobe(e::ExportEnv, value::Value)::Value
     key = PairKey(NONE, value)
-    h = keyhash(key)
-    if getflag(e, Val(:failures), key, h) >= 0
+    if fetchflag(e.failures, key) >= 0
         return NONE
     end
     fuel = e.fuel
     result = boundedwhnf(e, value, ITE_PROBE; optional = true)
     if isnone(result) && fuel > ITE_PROBE
-        putflag!(e, Val(:failures), key, h, true)
+        storeflag!(e.failures, key, true)
     end
     return result
 end
 # The selected branch of a validated `ite` spine in an expensive declaration, or NONE.
 @noinline function evaliteshortcut(e::ExportEnv, n::Node, env::Env, sub::Int32)::Value
-    if !e.nomemo && e.tables !== e.scratch
+    if !e.nomemo && !e.scratching
         return evalite(e, n, env, sub)
     end
     return NONE
 end
-# Evaluate directly into the argument pool. A neutral application can
-# retain this span even if recursive calls have grown or replaced the pool.
+# Evaluate the arguments of the spine from outermost to innermost into the pool slots above `first`,
+# returning the head's expression and its node.
+@cycleinline function evalspineargs!(e::ExportEnv, id::Int32, env::Env, sub::Int32, first::Ptr{Value}, p::Ptr{Value})
+    while p > first
+        n = termnode(e, id)
+        id = n.a
+        x = @evalarg(e, n, env, sub)
+        p -= sizeof(Value)
+        unsafe_store!(p, x)
+    end
+    return id, termnode(e, id)
+end
+# Evaluate the arguments into the argument pool, where a neutral application can keep them.
 @cycleinline function evalspinerun(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, len)::Value
     k = len < SPINE_LIMIT ? Int(len) : longspinelength(e, n)
     base = pushargs!(e, k)
-    i = base + k
-    while i > base
-        app = termnode(e, id)
-        id = app.a
-        x = @evalarg(e, app, env, sub)
-        @inbounds e.store.args[i] = x
-        i -= 1
-    end
-    n = termnode(e, id)
+    first = e.args + sizeof(Value) * base
+    id, n = evalspineargs!(e, id, env, sub, first, first + sizeof(Value) * k)
     if n.tag == ConstTerm
-        return extendspine(e, evalconsthead(e, id, n, sub), nothing, INPOOL, base + 1, base + k)
+        return internpooled!(e, @evalclosed(e, id, substitutionof(n, sub)), base, k)
     end
-    return apply(e, @evaluate(e, id, env, sub, n), INPOOL, base + 1, base + k)
+    f = @evaluate(e, id, env, sub, n)
+    if !isbinder(e, f) && !isapp(e, f)
+        return internpooled!(e, neutral(e, f), base, k)
+    end
+    v = apply(e, f, first, k)
+    dropargs!(e, base, k)
+    return v
 end
-# A single operand can stay off the stack even when the head reduces to a lambda.
+# Keep one or two arguments of a constant off the pool. Other heads may consume several at once.
 @cycleinline function evalone(e, n, env, sub)
     x = @evalarg(e, n, env, sub)
     head = termnode(e, n.a)
     if head.tag == ConstTerm
-        return constspine(e, evalconsthead(e, n.a, head, sub), (x,))
+        return constspine(e, @evalclosed(e, n.a, substitutionof(head, sub)), (x,))
     end
     return applyval(e, @evaluate(e, n.a, env, sub, head), x)
 end
-# Keep both operands off the stack for a constant head. Other heads may
-# consume several arguments at once, so leave them to the ordinary evaluator.
 @cycleinline function evalpair(e, n, env, sub)
     inner = termnode(e, n.a)
     head = termnode(e, inner.a)
@@ -533,11 +348,10 @@ end
     end
     y = @evalarg(e, n, env, sub)
     x = @evalarg(e, inner, env, sub)
-    return constspine(e, evalconsthead(e, inner.a, head, sub), (x, y))
+    return constspine(e, @evalclosed(e, inner.a, substitutionof(head, sub)), (x, y))
 end
 # Evaluate the arguments outermost first, each into its source position.
-@cycleinline function evalspine(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
-    n = termnode(e, id)
+@cycleinline function evalspine(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32)::Value
     len = shortspinelength(n)
     if len == 1
         return @evalone(e, n, env, sub)
@@ -554,21 +368,54 @@ end
     end
     return @evalspinerun(e, id, n, env, sub, len)
 end
-
-# The key already carries the expression and universe substitution.
-@noinline function evalopenmiss(e::ExportEnv, env::Env, key::UInt64, slot::Int)::Value
-    id, sub = (key >> 32) % Int32, key % Int32
-    if isempty(env)
-        reject("free de Bruijn index")
+# Any expression but a bound variable or an application. `sub` is the identity if it is ignored.
+@noinline function evalother(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
+    n = termnode(e, id)
+    if n.tag == Lam
+        return internclosure!(e, UInt32(KBINDER), id, env, sub)
+    elseif n.tag == Pi
+        return internclosure!(e, KBINDER | FLAG_PI, id, env, sub)
+    elseif n.tag == Proj
+        return mkproj(e, n.a, n.b, @evaluate(e, n.c, env, sub))
+    elseif n.tag == LetTerm
+        value = readszero(termnode(e, n.c)) ? @evaluate(e, n.b, env, sub) : UNUSED
+        return @evaluate(e, n.c, pushenv(e, env, value), sub)
+    elseif n.tag == Annot
+        return @evaluate(e, n.a, env, sub)
     end
-    v = if alphaactive(e)
-        evalopenalpha(e, id, env, sub)
-    else
-        tick!(e)
-        @evalspine(e, id, env, sub)
-    end
-    @inbounds e.tables.agrees.entries[slot] = ScopeSlot(key, word(env) << 32 | word(v))
+    return evalleaf(e, n, sub)
+end
+@cycleinline function evalstep(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
+    tick!(e)
+    n = termnode(e, id)
+    return n.tag == App ? @evalspine(e, id, n, env, sub) : evalother(e, id, env, sub)
+end
+@noinline function evalclosedmiss(e::ExportEnv, id::Int32, sub::Int32, key::UInt64)::Value
+    v = @evalstep(e, id, EMPTY, sub)
+    storekey!(e.closed, key, word(v))
     return v
+end
+# `slot` is where the result belongs, with the values `lo` and `hi` under `key`.
+@noinline function evalopenmiss(
+        e::ExportEnv, id::Int32, env::Env, sub::Int32, slot::Ptr{OpenSlot},
+        lo::UInt64, hi::UInt64, key::UInt64
+    )::Value
+    v = @evalstep(e, id, env, sub)
+    unsafe_store!(slot, OpenSlot(key, lo, hi, word(v)))
+    return v
+end
+@noinline function evalwidemiss(
+        e::ExportEnv, id::Int32, env::Env, sub::Int32, key::UInt64, hint::UInt64
+    )::Value
+    v = @evalstep(e, id, env, sub)
+    recordwide!(e, key, hint, id, env, v)
+    return v
+end
+@noinline function evalwide(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
+    key = evalkey(e, id, sub)
+    hint = widehintof(e, id, env)
+    known = recallwide(e, key, hint, id, env)
+    return isnone(known) ? evalwidemiss(e, id, env, sub, key, hint) : known
 end
 
 @noinline function longspinelength(e::ExportEnv, n::Node)::Int
@@ -577,316 +424,204 @@ end
         k += 1
         n = termnode(e, n.a)
     end
-    return k
+    return checkcount(k)
 end
-function delayed(e::ExportEnv, id::Int32, env::Env, sub::Int32)::Value
-    n = termnode(e, id)
-    if n.tag in (SortTerm, ConstTerm, Bound)
-        return @evaluate(e, id, env, sub)
-    end
-    return internclosure!(e, Rec(KDELAYED, isopen(e, env), id, 0, ordinal(env), sub))
-end
-function forcedelayed(e::ExportEnv, v::Value)::Value
-    result = getcore(e, v)
-    if !(isnone(result))
-        return result
-    end
-    r = rec(e, v)
-    return setcore!(e, v, @evaluate(e, r.a, Env(r.c), r.d))
+function checkcount(k::Int)::Int
+    return k <= COUNT_LIMIT ? k : decline("application argument limit")
 end
 
 # Instantiate a closure with an argument.
 @cycleinline function enter(e::ExportEnv, b::Value, arg::Value)::Value
     r = rec(e, b)
-    n = termnode(e, r.a)
+    id = termnode(e, r.a).b
+    n = termnode(e, id)
     parent = Env(r.c)
     if !r.typed && n.tag == Bound
         return instbound(e, n.a, parent, arg)
     end
     env = isclosed(n) ? EMPTY : pushenv(e, parent, readszero(n) ? arg : UNUSED)
-    return r.typed ? infer(e, r.a, env, r.d, false) : @evaluate(e, r.a, env, r.d, n)
+    sub = bindersub(e, b)
+    return r.typed ? infer(e, id, env, sub, false) : @evaluate(e, id, env, sub, n)
 end
 instbound(e::ExportEnv, i::Int32, env::Env, arg::Value)::Value = iszero(i) ? arg : envget(e, env, i - Int32(1))
+# The body expression of a binder value.
+binderbody(e::ExportEnv, v::Value)::Int32 = termnode(e, rec(e, v).a).b
+readsarg(e::ExportEnv, v::Value)::Bool = readszero(termnode(e, binderbody(e, v)))
 @noinline function instfirst(e::ExportEnv, p::Value, arg::Value)::Value
-    r = rec(e, p)
-    if r.typed
+    if rec(e, p).typed
         return @enter(e, p, arg)
     end
-    n = termnode(e, r.a)
-    if !readszero(n)
-        v = isclosed(n) ? @evaluate(e, r.a, EMPTY, r.d) : @enter(e, p, UNUSED)
-        return setcore!(e, p, v)
+    if !readsarg(e, p)
+        return setcore!(e, p, @enter(e, p, UNUSED))
     end
     setcore!(e, p, UNUSED)
     return @instdependent(e, p, arg)
 end
 @noinline function newinst(e::ExportEnv, p::Value, arg::Value, key::UInt64)::Value
     v = @enter(e, p, arg)
-    scopeput!(e.tables.insts, key, scopehash(key), word(v))
+    storekey!(e.insts, key, word(v))
     return v
 end
 
-# Arguments are read in place, at positions `lo:hi` of the evaluation stack
-# or of the store's argument pool. Both only grow while a caller reads them,
-# and growth copies the slots in use, so positions survive nested evaluation.
-const ONSTACK = false
-const INPOOL = true
-argsource(e::ExportEnv, pool::Bool)::Memory{Value} = pool ? e.store.args : e.stack.items
-argat(e::ExportEnv, pool::Bool, j::Int)::Value = @inbounds argsource(e, pool)[j]
-
-@inline function apply(e::ExportEnv, f::Value, pool::Bool, lo::Int, hi::Int)::Value
-    i = lo
-    while i <= hi
+# Apply `f` to the `n` arguments at `p`, in the pool or on a stack.
+function apply(e::ExportEnv, f::Value, p::Ptr{Value}, n::Int)::Value
+    last = p + sizeof(Value) * n
+    while p < last
         r = rec(e, f)
-        if r.kind == KBINDER && !r.pi
-            f, i = betarun(e, f, r, pool, i, hi)
-        elseif r.kind in (KAPP, KCONST, KVAR, KPROJ)
-            return extendspine(e, f, r, pool, i, hi)
-        else
-            reject("application of a non-function")
+        if r.kind != KBINDER || r.pi
+            return extendspine(e, neutral(e, f), r, p, (last - p) ÷ sizeof(Value) % Int)
         end
+        f, p = betarun(e, f, r, p, last)
     end
     return f
 end
-# Apply `f` to the arguments of the spine `v`.
-function applyspine(e::ExportEnv, f::Value, v::Value)::Value
-    r = rec(e, v)
-    return apply(e, f, INPOOL, Int(r.b) + 1, Int(r.b) + Int(r.c))
-end
-# Apply `f` to values held elsewhere, pushing them onto the stack first.
-function applyvalues(e::ExportEnv, f::Value, xs)::Value
-    base = e.stack.top
-    for x in xs
-        pushstack!(e, Val(:stack), x::Value)
+# `f`, unless applying it is an error.
+@inline function neutral(e::ExportEnv, f::Value)::Value
+    if !(kind(e, f) in (KAPP, KCONST, KVAR, KPROJ))
+        reject("application of a non-function")
     end
-    result = apply(e, f, ONSTACK, base + 1, e.stack.top)
+    return f
+end
+# Bind nested lambdas at once and evaluate only the innermost body.
+@inline function betarun(e::ExportEnv, f::Value, r::Rec, p::Ptr{Value}, last::Ptr{Value})
+    env, sub, id = Env(r.c), bindersub(e, f), termnode(e, r.a).b
+    while true
+        n = termnode(e, id)
+        x = unsafe_load(p)
+        p += sizeof(Value)
+        if n.tag == Bound
+            return instbound(e, n.a, env, x), p
+        end
+        env = isclosed(n) ? EMPTY : pushenv(e, env, readszero(n) ? x : UNUSED)
+        if p == last || n.tag != Lam
+            return @evaluate(e, id, env, sub, n), p
+        end
+        id = n.b
+    end
+    return
+end
+# Apply `f` to the arguments of the spine `v`.
+applyspine(e::ExportEnv, f::Value, v::Value)::Value = apply(e, f, arguments(e, v))
+apply(e::ExportEnv, f::Value, xs::Span)::Value = apply(e, f, xs.ptr, xs.length)
+# Apply `f` to values held elsewhere, pushing them onto the stack first.
+function apply(e::ExportEnv, f::Value, xs::Union{Tuple, AbstractVector{Value}})::Value
+    base = length(e.stack)
+    for x in xs
+        push!(e.stack, x)
+    end
+    result = apply(e, f, above(e.stack, base))
     truncate!(e.stack, base)
     return result
 end
-@inline function apply(e::ExportEnv, f::Value, args::Union{Tuple, AbstractVector{Value}})
-    return applyvalues(e, f, args)
-end
-function applyval(e::ExportEnv, f::Value, x::Value)
+function applyval(e::ExportEnv, f::Value, x::Value)::Value
     r = rec(e, f)
     if r.kind == KCONST
         return constspine(e, f, (x,))
     elseif r.kind == KBINDER && !r.pi
         return enter(e, f, x)
     end
-    return applyvalues(e, f, (x,))
+    return apply(e, f, (x,))
 end
-# The environment inside lambda node `n`: closed bodies need none, and unread arguments are unused.
-@inline function lambdaenv(e::ExportEnv, n::Node, env::Env, pool::Bool, i::Int)::Env
-    if isclosed(n)
-        return EMPTY
+
+# Neutral applications are interned by head and arguments. The hash runs over the head and then the
+# arguments, so an application extends the hash of its prefix.
+@inline spineseed(f::Value)::UInt32 = crcstep(UInt32(0), ordinal(f) % UInt32)
+@inline function spinehash(h::UInt32, p::Ptr{Value}, n::Int)::UInt32
+    while n >= 2
+        h = crcstep(h, load(UInt64, p))
+        p += 2 * sizeof(Value)
+        n -= 2
     end
-    return pushenv(e, env, readszero(n) ? argat(e, pool, i) : UNUSED)
+    return n == 1 ? crcstep(h, load(UInt32, p)) : h
 end
-# Bind nested lambdas at once and evaluate only the innermost body.
-@inline function betarun(e::ExportEnv, f::Value, r::Rec, pool::Bool, i::Int, hi::Int)
-    if r.typed
-        return enter(e, f, argat(e, pool, i)), i + 1
-    end
-    body = r.a
-    env = Env(r.c)
-    return while true
-        n = termnode(e, body)
-        if n.tag == Bound
-            return instbound(e, n.a, env, argat(e, pool, i)), i + 1
+@inline function samespan(p::Ptr{Value}, q::Ptr{Value}, n::Int)::Bool
+    while n >= 2
+        if load(UInt64, p) != load(UInt64, q)
+            return false
         end
-        env = lambdaenv(e, n, env, pool, i)
-        i += 1
-        if !(i <= hi && n.tag == Lam)
-            return @evaluate(e, body, env, r.d, n), i
+        p, q, n = p + 2 * sizeof(Value), q + 2 * sizeof(Value), n - 2
+    end
+    return n == 0 || load(UInt32, p) == load(UInt32, q)
+end
+
+# One or two arguments packed into a word, or a span with a prefix taken from another spine.
+struct Packed{N}
+    bits::UInt64
+end
+Packed(xs::Tuple{Value}) = Packed{1}(word(xs[1]))
+Packed(xs::NTuple{2, Value}) = Packed{2}(word(xs[1]) | word(xs[2]) << 32)
+struct Extended
+    prefix::Span
+    rest::Span
+end
+@inline packedhash(h::UInt32, x::Packed{1}) = crcstep(h, x.bits % UInt32)
+@inline packedhash(h::UInt32, x::Packed{2}) = crcstep(h, x.bits)
+@inline matchesargs(p::Ptr{Value}, x::Packed{1}) = load(UInt32, p) == x.bits % UInt32
+@inline matchesargs(p::Ptr{Value}, x::Packed{2}) = load(UInt64, p) == x.bits
+@inline matchesargs(p::Ptr{Value}, x::Span) = samespan(p, x.ptr, x.length)
+@inline function matchesargs(p::Ptr{Value}, x::Extended)
+    return matchesargs(p, x.prefix) && matchesargs(p + sizeof(Value) * x.prefix.length, x.rest)
+end
+spinetags(n::Int)::UInt32 = UInt32(KAPP) | (n % UInt32) << COUNT_SHIFT
+# The application of `f` to these `n` arguments, or NONE and the vacant slot for it.
+@inline function findspine(e::ExportEnv, h::UInt32, f::Value, n::Int, args)::Tuple{Value, UInt64}
+    want = UInt64(spinetags(n)) | word(f) << 32
+    t = e.interned
+    i = UInt64(h) & t.mask
+    while true
+        s = unsafe_load(slotptr(t, i))
+        if iszero(s)
+            return NONE, i
         end
-        body = n.b
+        if s % UInt32 == h
+            r = rec(e, Value(s >> 32))
+            if (UInt64(r.flags & ~OPENNESS) | UInt64(r.a % UInt32) << 32) == want && matchesargs(argptr(e, r), args)
+                return Value(s >> 32), i
+            end
+        end
+        i = (i + 1) & t.mask
     end
 end
-
-# Pack consecutive handles in argument order. Each caller has validated both indices.
-@inline function argpair(src, i)
-    return @inbounds word(src[i]) | (word(src[i + 1]) << 32)
+@inline function addspine!(e::ExportEnv, i::UInt64, h::UInt32, f::Value, n::Int, base::Int)::Value
+    return addvalue!(e, i, h, Rec(spinetags(n), ordinal(f), base % Int32, h % Int32))
 end
-
-# A pair contributes the same bytes as two single updates, even at an odd prefix boundary.
-@inline function spinehash(h::UInt32, src, i::Int, hi::Int)::UInt32
-    while i < hi
-        h = crcstep(h, argpair(src, i))
-        i += 2
-    end
-    return i == hi ? crcstep(h, slotindex(@inbounds src[i])) : h
-end
-
-# Intern a short constant application directly, keeping its arguments in registers on hits.
+# Intern a short constant application, keeping its arguments in registers when it is known.
 @inline function constspine(e::ExportEnv, f::Value, xs::NTuple{N, Value})::Value where {N}
-    h = spinehash(spineseed(f), xs, 1, N)
-    v, slot = findspine(e, h, f, Int32(0), 0, xs, 1, N)
-    if !(isnone(v))
+    x = Packed(xs)
+    h = packedhash(spineseed(f), x)
+    v, i = findspine(e, h, f, N, x)
+    if !isnone(v)
         return v
     end
     base = pushargs!(e, N)
-    open = copyargs!(e, e.store.args, base + 1, xs, 1, N, false)
-    v = newvalue!(e, Rec(KAPP, open, ordinal(f), base, N, h % Int32))
-    return addspine!(e, slot, h, v)
+    store!(e.args, xs, sizeof(Value) * base)
+    return addspine!(e, i, h, f, N, base)
 end
-# Mix the head before extending its hash with argument handles.
-spineseed(f::Value)::UInt32 = (ordinal(f) % UInt32) * UInt32(0x9e3779b9)
-
-# A constant syntax head is closed and has no previously applied arguments.
-function spineprefix(f::Value, ::Nothing)
-    return (f, Int32(0), 0, spineseed(f))
-end
-function spineprefix(f::Value, r::Rec)
-    if r.kind == KAPP
-        return (Value(r.a), r.b, Int(r.c), r.d % UInt32)
+# Intern the application of a constant, local or projection to the last `n` arguments of the pool.
+@inline function internpooled!(e::ExportEnv, f::Value, base::Int, n::Int)::Value
+    p = e.args + sizeof(Value) * base
+    h = spinehash(spineseed(f), p, n)
+    v, i = findspine(e, h, f, n, Span(p, n))
+    if !isnone(v)
+        dropargs!(e, base, n)
+        return v
     end
-    return f, Int32(0), 0, spineseed(f)
+    return addspine!(e, i, h, f, n, base)
 end
-# Extend a neutral value by the arguments at `i:hi`, interning the spine.
-@inline function extendspine(
-        e::ExportEnv,
-        f::Value,
-        r::Union{Nothing, Rec},
-        pool::Bool,
-        i::Int,
-        hi::Int,
-    )::Value
-    head, offset, k, seed = spineprefix(f, r)
-    src = argsource(e, pool)
-    h = spinehash(seed, src, i, hi)
-    v, slot = findspine(e, h, head, offset, k, src, i, hi - i + 1)
-    return isnone(v) ? newspine!(e, slot, h, head, r, k, pool, i, hi) : v
-end
-
-# Return the matching value or the vacant slot for this hash and argument span.
-@inline function findspine(e::ExportEnv, h::UInt32, head, offset, k, src, i::Int, count::Int)
-    slots = e.tables.spines.slots
-    mask = e.tables.spines.mask
-    slot = (h & mask) % Int + 1
-    return while true
-        s = @inbounds slots[slot]
-        if iszero(s)
-            return NONE, slot
-        end
-        v = Value(s >> 32)
-        if s % UInt32 == h && samespine(e, v, head, offset, k, src, i, count)
-            return v, slot
-        end
-        slot = (slot & mask) + 1
+# Extend a neutral value by more arguments.
+function extendspine(e::ExportEnv, f::Value, r::Rec, p::Ptr{Value}, n::Int)::Value
+    isspine = r.kind == KAPP
+    head = isspine ? Value(r.a) : f
+    prefix = arguments(e, f)
+    h = spinehash(isspine ? r.c % UInt32 : spineseed(f), p, n)
+    total = checkcount(prefix.length + n)
+    v, i = findspine(e, h, head, total, Extended(prefix, Span(p, n)))
+    if !isnone(v)
+        return v
     end
-end
-# Compare the candidate's head and the two contiguous argument ranges.
-@inline function samespine(
-        e::ExportEnv,
-        v::Value,
-        head::Value,
-        base::Int32,
-        k::Int,
-        src,
-        i::Int,
-        count::Int,
-    )::Bool
-    r = rec(e, v)
-    if !(r.a == ordinal(head) && r.c == k + count)
-        return false
-    end
-    args = e.store.args
-    return sameargs(args, r.b + 1, args, base + 1, k) && sameargs(args, r.b + k + 1, src, i, count)
-end
-# Compare complete pairs first, then the unpaired handle, if any.
-@inline function sameargs(a, ai::Int, b, bi::Int, n::Int)::Bool
-    j = 0
-    while j + 1 < n
-        if argpair(a, ai + j) != argpair(b, bi + j)
-            return false
-        end
-        j += 2
-    end
-    return j == n || (@inbounds a[ai + j] == b[bi + j])
-end
-# Copy `n` values from `src` at `i` into `args` at `to`, returning whether any is open.
-function copyargs!(e::ExportEnv, args, to::Int, src, i::Int, n::Int, open::Bool)::Bool
-    for j in 0:(n - 1)
-        x = @inbounds src[i + j]
-        @inbounds args[to + j] = x
-        open |= isopen(e, x)
-    end
-    return open
-end
-
-# Reuse an immutable pool range within the current store generation. Its
-# offsets survive pool growth, and clearing the store discards all its spines.
-function poolspineargs(e::ExportEnv, r::Union{Nothing, Rec}, i::Int, hi::Int)
-    n = hi - i + 1
-    if !isnothing(r) && r.open
-        return i - 1, n, true
-    end
-    args = e.store.args
-    for j in i:hi
-        if isopen(e, @inbounds args[j])
-            return i - 1, n, true
-        end
-    end
-    return i - 1, n, false
-end
-
-# Reserve storage for the complete argument list and report its bounds and openness.
-@inline function storespineargs!(e::ExportEnv, r::Union{Nothing, Rec}, k::Int, pool, i::Int, hi::Int)
-    k = isnothing(r) ? 0 : k
-    if pool && k == 0
-        return poolspineargs(e, r, i, hi)
-    end
-    n = k + hi - i + 1
-    base = pushargs!(e, n)
-    args, src = e.store.args, argsource(e, pool)
-    open = false
-    if !isnothing(r)
-        if k != 0
-            copyto!(args, base + 1, args, r.b + 1, k)
-        end
-        open = r.open
-    end
-    open = copyargs!(e, args, base + k + 1, src, i, hi - i + 1, open)
-    return base, n, open
-end
-
-@inline function newspine!(
-        e::ExportEnv,
-        slot::Int,
-        h::UInt32,
-        head::Value,
-        r::Union{Nothing, Rec},
-        k::Int,
-        pool::Bool,
-        i::Int,
-        hi::Int,
-    )::Value
-    base, n, open = storespineargs!(e, r, k, pool, i, hi)
-    v = newvalue!(e, Rec(KAPP, open, ordinal(head), base, n, h % Int32))
-    return addspine!(e, slot, h, v)
-end
-function addspine!(e::ExportEnv, slot::Int, key::UInt32, v::Value)::Value
-    t = e.tables.spines
-    @inbounds t.slots[slot] = (word(v) << 32) | UInt64(key)
-    t.count += 1
-    if 2t.count > length(t.slots)
-        growspines!(e)
-    end
-    return v
-end
-@noinline function growspines!(e::ExportEnv)
-    t = e.tables.spines
-    old, t.slots = regrown(t.space, e.rehash, t.slots, tablesize(length(t.slots)))
-    mask = t.mask = length(t.slots) - 1
-    for s in old
-        if iszero(s)
-            continue
-        end
-        i = ((s % UInt32) & mask) % Int + 1
-        while !iszero(@inbounds t.slots[i])
-            i = (i & mask) + 1
-        end
-        @inbounds t.slots[i] = s
-    end
-    return release!(e.rehash)
+    base = pushargs!(e, total)
+    to = e.args + sizeof(Value) * base
+    unsafe_copyto!(to, prefix.ptr, prefix.length)
+    unsafe_copyto!(to + sizeof(Value) * prefix.length, p, n)
+    return addspine!(e, i, h, head, total, base)
 end

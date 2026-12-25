@@ -1,124 +1,87 @@
 # Type inference. `infer` types an expression in an environment of values;
 # with `check` it also verifies the expression. `valuetype` types a value.
+# Checking happens under the declared universe parameters themselves, so `sub`
+# is then the identity.
 
-# Checked results also depend on the declared universe parameters.
-function infersub(e::ExportEnv, n::Node, sub::Int32, check::Bool)::Int32
-    if !(leveldependent(n))
-        return IDSUB
+@inline function infermode(e::ExportEnv, n::Node, sub::Int32, check::Bool)::Int32
+    if check
+        return CHECKED | (leveldependent(n) ? e.paramsid : IDSUB)
     end
-    return check ? e.paramsid : sub
+    return INFERRED | substitutionof(n, sub)
 end
+# Whether unchecked inference may use a checked type. It is the type under the identity substitution.
+@inline checkedserves(n::Node, sub::Int32)::Bool = sub == IDSUB || !leveldependent(n)
 
-# As in `evalopen`, a scope that agrees with the last one on every slot
-# the application reads has the same type.
+# The type of an expression whose variables stand for `lo` and `hi`; `q` is its first copy.
+@cycleinline function infervalues(e, id, n, q, env, sub, check, lo, hi)
+    if !check && checkedserves(n, sub)
+        key = copykey(q, infermode(e, n, IDSUB, true))
+        x = unsafe_load(openslot(e.open, key, lo, hi))
+        if x.key == key && x.lo == lo && x.hi == hi
+            return Value(x.val)
+        end
+    end
+    key = copykey(q, infermode(e, n, sub, check))
+    slot = openslot(e.open, key, lo, hi)
+    x = unsafe_load(slot)
+    if x.key == key && x.lo == lo && x.hi == hi
+        return Value(x.val)
+    end
+    return inferopenmiss(e, id, env, sub, check, slot, lo, hi, key)
+end
 @cycleinline function inferopen(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
-    if isempty(env)
-        reject("free de Bruijn index")
+    q = firstcopy(e, id)
+    if q >= WIDE
+        return inferwide(e, id, env, sub, check)
     end
-    key = nodeword(id, infersub(e, n, sub, check)) | (UInt64(check) << 63)
-    window = e.tables.inferagrees
-    slot = scopeslot(window, scopehash(key))
-    entry = @inbounds window.entries[slot]
-    if entry.key == key
-        last = entry.val
-        previous = Env(last >> 32)
-        if previous == env
-            return Value(last % UInt32)
-        end
-        if readsagree(e, previous, env, id, n)
-            return Value(last % UInt32)
-        end
-    end
-    return inferopenmiss(e, env, sub, key, slot)
+    lo, hi = readvalues(e, env, nodemask(e, id))
+    return @infervalues(e, id, n, q, env, sub, check, lo, hi)
 end
-
+@cycleinline function inferclosed(e::ExportEnv, id::Int32, n::Node, sub::Int32, check::Bool)::Value
+    if !check && checkedserves(n, sub)
+        known = fetchkey(e.closed, evalkey(e, id, infermode(e, n, IDSUB, true)))
+        if !iszero(known)
+            return Value(known)
+        end
+    end
+    key = evalkey(e, id, infermode(e, n, sub, check))
+    known = fetchkey(e.closed, key)
+    return iszero(known) ? inferclosedmiss(e, id, sub, check, key) : Value(known)
+end
 @cycleinline function infer(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Value
     n = termnode(e, id)
     if n.tag == Bound
         v = envget(e, env, n.a)
         return @boundtype(e, v)
     end
-    if n.tag == App && !isclosed(n)
-        return @inferopen(e, id, n, env, sub, check)
-    end
-    key, h = evalkey(n, id, env, infersub(e, n, sub, check))
-    known = check ? getvalue(e, Val(:checked), key, h) : getvalue(e, Val(:inferred), key, h)
-    if !(isnone(known))
-        return known
-    end
-    return infermiss(e, id, n, env, sub, check, key, h)
-end
-# Kept out of line so the memo hit path of `infer` stays small.
-@noinline function infermiss(
-        e::ExportEnv,
-        id::Int32,
-        n::Node,
-        env::Env,
-        sub::Int32,
-        check::Bool,
-        key::Key,
-        h::UInt64,
-    )::Value
-    known = check ? NONE : checkedtype(e, id, n, env, sub)
-    if !(isnone(known))
-        return known
-    end
-    if alphaactive(e)
-        return inferbinderalpha(e, id, n, env, sub, check, key, h)
-    end
-    return inferdirect(e, id, n, env, sub, check, key, h)
+    return isclosed(n) ? @inferclosed(e, id, n, sub, check) : @inferopen(e, id, n, env, sub, check)
 end
 
-@noinline function inferbinderalpha(
-        e::ExportEnv,
-        id::Int32,
-        n::Node,
-        env::Env,
-        sub::Int32,
-        check::Bool,
-        key::Key,
-        h::UInt64,
-    )::Value
-    known, alphakey, slot = alphalookup(e, id, env, infersub(e, n, sub, check), check ? ALPHA_CHECK : ALPHA_INFER)
-    if !(isnone(known))
-        return known
-    end
-    value = inferdirect(e, id, n, env, sub, check, key, h)
-    return alpharemember!(e, alphakey, slot, id, env, value)
-end
-
-# The inference key already describes the caller's scope. A closed term uses the empty scope.
-function inferdirect(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool, key::Key, h::UInt64)
-    ty = infernode(e, id, n, isclosed(n) ? EMPTY : env, sub, check)
-    return inferstore!(e, key, h, ty, check)
-end
-function inferstore!(e::ExportEnv, key::Key, h::UInt64, v::Value, check::Bool)::Value
-    return check ? putvalue!(e, Val(:checked), key, h, v) : putvalue!(e, Val(:inferred), key, h, v)
-end
-# A checked type is the type unchecked inference would compute under the identity substitution.
-function checkedtype(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32)::Value
-    if leveldependent(n) && sub != IDSUB
-        return NONE
-    end
-    key, h = evalkey(n, id, env, infersub(e, n, IDSUB, true))
-    return getvalue(e, Val(:checked), key, h)
-end
 # Record one observation without allocating a Pi. A second use of the same
 # binder and argument requests a real cached instantiation. The observation
 # has no value handle in its low word, so every other lookup treats it as a miss.
 @inline function coldpi(e::ExportEnv, p::Value, x::Value)
-    key = nodeword(ordinal(p), ordinal(x))
-    h = scopehash(key)
-    if !iszero(memoget(e.tables.insts, key, h))
+    key = PairKey(p, x)
+    if !iszero(fetchkey(e.insts, key))
         return false
     end
-    scopeput!(e.tables.insts, key, h, UInt64(1) << 32)
+    storekey!(e.insts, key, UInt64(1) << 32)
     return true
 end
 @inline function fusible(e, p, x, r, body)
-    return body.tag == Pi && !r.typed && e.probefuel < 0 && !e.alpha &&
-        readszero(body) && coldpi(e, p, x)
+    return body.tag == Pi && !r.typed && e.probefuel < 0 && readszero(body) && coldpi(e, p, x)
 end
+# Type and value are both found by what the variables stand for.
+@cycleinline function narrowarg(e, arg, n, env, sub, dom, reads)
+    q = firstcopy(e, arg)
+    lo, hi = readvalues(e, env, nodemask(e, arg))
+    if !(@defeq(e, @infervalues(e, arg, n, q, env, sub, true, lo, hi), dom))
+        mismatch(arg)
+    end
+    return reads ? @evalvalues(e, arg, q, env, substitutionof(n, sub), lo, hi) : UNUSED
+end
+# The value of an argument that must have type `dom` when it is checked, or a placeholder if the
+# codomain `body` ignores it.
 @cycleinline function spinearg(e, arg, env, sub, check, dom, body)
     n = termnode(e, arg)
     if n.tag == Bound
@@ -128,10 +91,8 @@ end
         end
         return readszero(body) ? v : UNUSED
     end
-    if check && n.tag == App && !isclosed(n)
-        if !(@defeq(e, @inferopen(e, arg, n, env, sub, true), dom))
-            mismatch(arg)
-        end
+    if check && n.tag == App && !isclosed(n) && firstcopy(e, arg) < WIDE
+        return @narrowarg(e, arg, n, env, sub, dom, readszero(body))
     elseif check
         checkargtype(e, n, arg, env, sub, dom)
     end
@@ -146,17 +107,17 @@ end
 end
 # Check every domain under the accumulated substitution, without allocating
 # the intervening Pi closures. The caller's argument scope is kept separate.
-function followpis(e, r, n, x, i, base, env, sub, check)
-    capture = Env(r.c)
-    return while true
+function followpis(e, p, n, x, i, base, env, sub, check)
+    capture, inner = binderenv(e, p), bindersub(e, p)
+    while true
         tick!(e)
         capture = isclosed(n) ? EMPTY : pushenv(e, capture, x)
-        dom = @evaluate(e, n.a, capture, r.d)
+        dom = @evaluate(e, n.a, capture, inner)
         body = termnode(e, n.b)
         x = @spinearg(e, e.exprstack[i], env, sub, check, dom, body)
         i -= 1
         if i == base || body.tag != Pi
-            return @finishpi(e, n.b, capture, r.d, x, body), i
+            return @finishpi(e, n.b, capture, inner, x, body), i
         end
         n = body
     end
@@ -165,8 +126,8 @@ end
 @cycleinline function preparearg(e, t, arg, env, sub, check)
     p = @topi(e, t)
     r = rec(e, p)
-    body = termnode(e, r.a)
-    x = @spinearg(e, arg, env, sub, check, Value(r.b), body)
+    body = termnode(e, termnode(e, r.a).b)
+    x = @spinearg(e, arg, env, sub, check, @binderdom(e, p), body)
     return p, r, body, x
 end
 @cycleinline function consumeargs(e, t, i, base, env, sub, check)
@@ -174,7 +135,7 @@ end
         p, r, body, x = @preparearg(e, t, e.exprstack[i], env, sub, check)
         i -= 1
         if i > base && fusible(e, p, x, r, body)
-            t, i = followpis(e, r, body, x, i, base, env, sub, check)
+            t, i = followpis(e, p, body, x, i, base, env, sub, check)
         else
             t = @instpi(e, p, x)
         end
@@ -189,7 +150,7 @@ end
 @inline function collectargs!(e::ExportEnv, id::Int32)
     n = termnode(e, id)
     while n.tag == App
-        pushstack!(e, Val(:exprstack), n.b)
+        push!(e.exprstack, n.b)
         id = n.a
         n = termnode(e, id)
         if sharedprefix(n)
@@ -224,62 +185,68 @@ end
     truncate!(e.exprstack, base)
     return t
 end
-@cycleinline function infernode(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
+@cycleinline function inferstep(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Value
     tick!(e)
-    if n.tag == App
-        return inferspine(e, id, n, env, sub, check)
+    n = termnode(e, id)
+    return n.tag == App ? @inferspine(e, id, n, env, sub, check) : inferother(e, id, env, sub, check)
+end
+@noinline function inferclosedmiss(
+        e::ExportEnv, id::Int32, sub::Int32, check::Bool, key::UInt64
+    )::Value
+    v = @inferstep(e, id, EMPTY, sub, check)
+    storekey!(e.closed, key, word(v))
+    return v
+end
+# `slot` is where the result belongs, with the values `lo` and `hi` under `key`.
+@noinline function inferopenmiss(
+        e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool, slot::Ptr{OpenSlot},
+        lo::UInt64, hi::UInt64, key::UInt64
+    )::Value
+    v = @inferstep(e, id, env, sub, check)
+    unsafe_store!(slot, OpenSlot(key, lo, hi, word(v)))
+    return v
+end
+@noinline function inferwidemiss(
+        e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool, key::UInt64, hint::UInt64
+    )::Value
+    v = @inferstep(e, id, env, sub, check)
+    recordwide!(e, key, hint, id, env, v)
+    return v
+end
+@noinline function inferwide(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Value
+    n = termnode(e, id)
+    hint = widehintof(e, id, env)
+    if !check && checkedserves(n, sub)
+        known = recallwide(e, evalkey(e, id, infermode(e, n, IDSUB, true)), hint, id, env)
+        if !isnone(known)
+            return known
+        end
     end
+    key = evalkey(e, id, infermode(e, n, sub, check))
+    known = recallwide(e, key, hint, id, env)
+    return isnone(known) ? inferwidemiss(e, id, env, sub, check, key, hint) : known
+end
+# Binders, projections, annotations and leaves.
+@noinline function inferother(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Value
+    n = termnode(e, id)
     if n.tag == Lam
         return inferlambda(e, id, n, env, sub, check)
-    end
-    if n.tag == Pi
+    elseif n.tag == Pi
         return inferpi(e, n, env, sub, check)
-    end
-    if n.tag == LetTerm
+    elseif n.tag == LetTerm
         return inferlet(e, n, env, sub, check)
-    end
-    return infernoncompound(e, n, env, sub, check)
-end
-# Projections, annotations and leaves.
-function infernoncompound(e::ExportEnv, n::Node, env::Env, sub::Int32, check::Bool)::Value
-    if n.tag == Proj
+    elseif n.tag == Proj
         if check
             infer(e, n.c, env, sub, true)
         end
         return projtype(e, n.a, n.b, @evaluate(e, n.c, env, sub))
-    end
-    if n.tag == Annot
+    elseif n.tag == Annot
         return infer(e, n.a, env, sub, check)
     end
     return inferleaf(e, n, sub, check)
 end
-# The high bit distinguishes checked judgments. In that case the key
-# carries the declaration's parameter list, so pass the actual substitution too.
-@noinline function inferopenmiss(e::ExportEnv, env::Env, sub::Int32, key::UInt64, slot::Int)::Value
-    id = (key >> 32) % Int32 & typemax(Int32)
-    check = !iszero(key >> 63)
-    n = termnode(e, id)
-    v = if alphaactive(e)
-        inferopenalpha(e, id, n, env, sub, check)
-    else
-        tick!(e)
-        @inferspine(e, id, n, env, sub, check)
-    end
-    @inbounds e.tables.inferagrees.entries[slot] = ScopeSlot(key, word(env) << 32 | word(v))
-    return v
-end
-
-# Try an exact prior judgment before repeating inference in a shifted scope.
-@noinline function inferopenalpha(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
-    known, key, slot = alphalookup(e, id, env, infersub(e, n, sub, check), check ? ALPHA_CHECK : ALPHA_INFER)
-    if !(isnone(known))
-        return known
-    end
-    value = @infernode(e, id, n, env, sub, check)
-    return alpharemember!(e, key, slot, id, env, value)
-end
 function infer(e::ExportEnv, id::Integer, s::Scope, check::Bool = true)
-    return infer(e, Int32(id), s.env, s.sub, check)
+    return infer(e, rooted(e, id, s.env), s.env, s.sub, check)
 end
 
 # Constants, sorts and literals; kept out of line with their allocations.
@@ -306,6 +273,9 @@ function naturals(e::ExportEnv)::Value
         id = get(e.parts, (Int32(1), "Nat"), Int32(0))
         if id in e.unsafenames
             undeclared(e, id)
+        end
+        if haskey(e.declarations, id)
+            reject("natural literal requires the canonical Nat inductive")
         end
         decline("natural literal without validated Nat")
     end
@@ -368,53 +338,57 @@ function consttype(e::ExportEnv, c::Value)::Value
     return settype!(e, c, ty)
 end
 
-# A local standing for a binder of type `dom` at the current depth. Sibling
-# scopes reuse it; nested scopes have a different depth.
-function binderlocal(e::ExportEnv, dom::Value)::Value
-    depth = e.depth
-    # A bounded last-domain window accelerates, but never replaces, interning.
-    if depth < LOCAL_HISTORY
-        last = @inbounds e.store.localhistory[depth + 1]
-        if last >> 32 == word(dom)
-            return Value(last % UInt32)
-        end
-    end
-    key = LocalKey(depth, dom)
-    h = keyhash(key)
-    known = getvalue(e, Val(:locals), key, h)
-    v = isnone(known) ? putvalue!(e, Val(:locals), key, h, mkvar(e, depth, dom)) : known
-    if depth < LOCAL_HISTORY
-        @inbounds e.store.localhistory[depth + 1] = nodeword(ordinal(dom), ordinal(v))
-    end
-    return v
+# Open a binder of type `dom` and return its local. The local is named by its type and by how many open
+# binders have that type, so scopes at any depth share it while nested scopes never do. The caller restores
+# `e.depth` once nothing that mentions the local is in use, not even a type still to be reduced.
+function openbinder!(e::ExportEnv, dom::Value)::Value
+    return intern!(e, Rec(KVAR | FLAG_OPEN, scopename!(e, dom), ordinal(dom)))
 end
-function underbinder(e::ExportEnv, body::Int32, env::Env, sub::Int32, dom::Value, check::Bool)::Value
-    x = readszero(termnode(e, body)) ? binderlocal(e, dom) : UNUSED
-    return inferboundbody(e, body, env, sub, x, check)
+# The number of open binders of type `dom`, before entering one more. Beyond SCOPE_LIMIT binders the depth
+# stands in for the count, at values that no count reaches.
+function scopename!(e::ExportEnv, dom::Value)::Int
+    depth = e.depth
+    e.depth = depth + 1
+    if depth >= SCOPE_LIMIT
+        return depth
+    end
+    scope = e.scope
+    count = 0
+    for i in 1:depth
+        count += @inbounds(scope[i]) == dom
+    end
+    @inbounds scope[depth + 1] = dom
+    return count
+end
+# The local for the binder with body `body`, or a placeholder for a body that never reads it.
+function openbody!(e::ExportEnv, body::Int32, dom::Value)::Value
+    return readszero(termnode(e, body)) ? openbinder!(e, dom) : UNUSED
 end
 
-# A failed check abandons the declaration and a failed probe restores the
-# depth, so the depth needs no exception handler here.
-function inferboundbody(e::ExportEnv, body::Int32, env::Env, sub::Int32, x::Value, check::Bool)::Value
-    e.depth += 1
-    t = infer(e, body, pushenv(e, env, x), sub, check)
-    e.depth -= 1
-    return t
+# The checked type of the body of lambda `n` under a generic local, and that local. The scope is closed again,
+# so callers may only test that type for the local, never reduce it. A failed check abandons the declaration
+# and a failed probe restores the depth, so the depth needs no exception handler here.
+function genericbody(e::ExportEnv, n::Node, env::Env, sub::Int32, dom::Value)::Tuple{Value, Value}
+    depth = e.depth
+    x = openbody!(e, n.b, dom)
+    ty = infer(e, n.b, pushenv(e, env, x), sub, true)
+    e.depth = depth
+    return ty, x
 end
 function inferlambda(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, check::Bool)::Value
     if check
         sortof(e, n.a, env, sub, true)
+        genericbody(e, n, env, sub, @evaluate(e, n.a, env, sub))
     end
-    dom = @evaluate(e, n.a, env, sub)
-    if check
-        underbinder(e, n.b, env, sub, dom, true)
-    end
-    return mkbinder(e, true, true, n.b, dom, trim(e, env, id), sub)
+    return lambdatype(e, id, env, substitutionof(n, sub))
 end
+# The type of the body may mention the local: the scope stays open until that type is reduced to a sort.
 function inferpi(e::ExportEnv, n::Node, env::Env, sub::Int32, check::Bool)::Value
     s1 = sortof(e, n.a, env, sub, check)
     dom = readszero(termnode(e, n.b)) ? @evaluate(e, n.a, env, sub) : UNUSED
-    s2 = @ensuresort(e, underbinder(e, n.b, env, sub, dom, check))
+    depth = e.depth
+    s2 = sortof(e, n.b, pushenv(e, env, openbody!(e, n.b, dom)), sub, check)
+    e.depth = depth
     return mksort(e, universe!(e.universes, LIMax, s1, s2))
 end
 function inferlet(e::ExportEnv, n::Node, env::Env, sub::Int32, check::Bool)::Value
@@ -432,9 +406,7 @@ function inferredex(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, arg:
     tick!(e)
     sortof(e, n.a, env, sub, true)
     dom = @evaluate(e, n.a, env, sub)
-    reads = readszero(termnode(e, n.b))
-    localvar = reads ? binderlocal(e, dom) : UNUSED
-    bodytype = inferboundbody(e, n.b, env, sub, localvar, true)
+    bodytype, localvar = genericbody(e, n, env, sub, dom)
     if !(@defeq(e, infer(e, arg, env, sub, true), dom))
         mismatch(arg)
     end
@@ -444,8 +416,8 @@ function inferredex(e::ExportEnv, id::Int32, n::Node, env::Env, sub::Int32, arg:
     if bodytype == localvar
         return @evaluate(e, arg, env, sub)
     end
-    p = mkbinder(e, true, true, n.b, dom, trim(e, env, id), sub)
-    return @instpi(e, p, reads ? @evaluate(e, arg, env, sub) : UNUSED)
+    p = lambdatype(e, id, env, substitutionof(n, sub))
+    return @instpi(e, p, readszero(termnode(e, n.b)) ? @evaluate(e, arg, env, sub) : UNUSED)
 end
 
 # A failed argument check, reported out of line.
@@ -477,13 +449,12 @@ function checklambdain(e::ExportEnv, id::Int32, env::Env, sub::Int32, want::Valu
         tick!(e)
         sortof(e, n.a, env, sub, true)
         dom = @evaluate(e, n.a, env, sub)
-        wd = binderdom(e, want)
+        wd = @binderdom(e, want)
         if !(dom == wd || @defeq(e, dom, wd))
             return false
         end
         reads = readszero(termnode(e, n.b))
-        x = (reads || readszero(@inbounds e.nodes[binderbody(e, want)])) ? binderlocal(e, dom) : UNUSED
-        e.depth += 1
+        x = (reads || readsarg(e, want)) ? openbinder!(e, dom) : UNUSED
         env = pushenv(e, env, reads ? x : UNUSED)
         want = @instpi(e, want, x)
         id = n.b
@@ -503,7 +474,7 @@ function sortof(e::ExportEnv, id::Int32, env::Env, sub::Int32, check::Bool)::Int
     return @ensuresort(e, infer(e, id, env, sub, check))
 end
 function sortof(e::ExportEnv, id::Integer, s::Scope, check::Bool = true)
-    return sortof(e, Int32(id), s.env, s.sub, check)
+    return sortof(e, rooted(e, id, s.env), s.env, s.sub, check)
 end
 
 function valuetype(e::ExportEnv, v::Value)::Value
@@ -523,13 +494,10 @@ function valuetype(e::ExportEnv, v::Value)::Value
     end
     return othervaluetype(e, v, k)
 end
-# Sorts, literals, delayed values and projections.
+# Sorts, literals and projections.
 function othervaluetype(e::ExportEnv, v::Value, k::UInt8)::Value
     if k in (KSORT, KNAT, KBIGNAT, KSTR)
         return leaftype(e, v, k)
-    end
-    if k == KDELAYED
-        return valuetype(e, @force(e, v))
     end
     if k == KPROJ
         return projvaluetype(e, v)
@@ -555,13 +523,11 @@ function spinetype(e::ExportEnv, v::Value)::Value
     if !(isnone(known))
         return known
     end
-    r = rec(e, v)
-    t = valuetype(e, Value(r.a))
-    args = e.store.args
-    for j in 1:(r.c)
+    t = valuetype(e, apphead(e, v))
+    args = arguments(e, v)
+    for j in 1:length(args)
         p = @topi(e, t)
-        @inbounds arg = args[r.b + j]
-        t = @instpi(e, p, arg)
+        t = @instpi(e, p, @inbounds(args[j]))
     end
     if !(e.nomemo)
         settype!(e, v, t)
@@ -582,15 +548,14 @@ function projvaluetype(e::ExportEnv, v::Value)::Value
 end
 function bindertype(e::ExportEnv, b::Value)::Value
     r = rec(e, b)
-    dom = @force(e, Value(r.b))
     if !(r.pi)
-        return mkbinder(e, true, true, r.a, dom, Env(r.c), r.d)
+        return lambdatype(e, r.a, Env(r.c), bindersub(e, b))
     end
+    dom = @binderdom(e, b)
     s1 = @ensuresort(e, valuetype(e, dom))
-    x = binderlocal(e, dom)
-    e.depth += 1
-    s2 = @ensuresort(e, valuetype(e, enter(e, b, x)))
-    e.depth -= 1
+    depth = e.depth
+    s2 = @ensuresort(e, valuetype(e, enter(e, b, openbinder!(e, dom))))
+    e.depth = depth
     return mksort(e, universe!(e.universes, LIMax, s1, s2))
 end
 # The sort of the type of `v`.
@@ -632,7 +597,7 @@ end
 function fieldtype(e::ExportEnv, r::Value, name::Int32, index::Int32, source::Value, prop::Bool)::Value
     for i in 0:(index - 1)
         p = @topi(e, r)
-        reads = readszero(e.nodes[binderbody(e, p)])
+        reads = readsarg(e, p)
         if reads && prop && !isprop(e, binderdom(e, p))
             if usesbound(e, binderbody(e, p), 0)
                 reject("dependent projection past data in proposition")

@@ -1,330 +1,218 @@
-# Exact linear probing; a zero payload marks a vacant slot.
-struct Entry
-    first::UInt64
-    second::UInt32
-    val::UInt32
+# Hash tables over raw memory. A vacant slot reads as zero.
+
+struct Table{S}
+    slots::Ptr{S}
+    mask::UInt64
+    space::Space
 end
+# A vacant table of `n` slots, a power of two.
+function Table{S}(n::Int) where {S}
+    space = Space(n * sizeof(S))
+    return Table{S}(Ptr{S}(space.base), UInt64(n - 1), space)
+end
+capacity(t::Table) = Int(t.mask) + 1
+@inline slotptr(t::Table{S}, i::UInt64) where {S} = t.slots + sizeof(S) * i
+@inline slotat(t::Table, h::UInt64) = slotptr(t, h & t.mask)
+clear!(t::Table) = wipe!(t.space)
+release!(t::Table) = release!(t.space)
+
+# Extend the running hash `a` by the word `b`.
+@inline mix(a::UInt64, b::UInt64)::UInt64 = UInt64(crcstep(a % UInt32, b))
+@inline scopehash(key::UInt64)::UInt64 = mix(UInt64(0), key)
+function nodeword(a::Int32, b::Int32)
+    return UInt64(reinterpret(UInt32, a)) << 32 | UInt64(reinterpret(UInt32, b))
+end
+# A pair of values, ordered as given.
+PairKey(a::Value, b::Value)::UInt64 = word(a) << 32 | word(b)
+
+# Direct-mapped caches. A colliding entry is overwritten, so only results that
+# can be computed again go here; a hit compares the whole key.
 struct ScopeSlot
     key::UInt64
     val::UInt64
 end
-# Bounded recent scopes: collisions evict, but a hit matches the full key.
-struct ScopeWindow
-    entries::Memory{ScopeSlot}
-    mask::UInt64
-end
-function ScopeWindow(n::Int)
-    return ScopeWindow(zeromemory(ScopeSlot, n), UInt64(n - 1))
-end
-# A window is fixed for the lifetime of a declaration. Its slot survives
-# recursive calls, though the contents may have been evicted.
-@inline scopeslot(m::ScopeWindow, h::UInt64) = (h & m.mask) % Int + 1
-function clear!(m::ScopeWindow)
-    return (zerofill!(m.entries); nothing)
-end
-function memoget(m::ScopeWindow, key::UInt64, h::UInt64)::UInt64
-    x = @inbounds m.entries[scopeslot(m, h)]
+@inline function fetchkey(t::Table{ScopeSlot}, key::UInt64)::UInt64
+    x = unsafe_load(slotat(t, scopehash(key)))
     return x.key == key ? x.val : UInt64(0)
 end
-function scopeput!(m::ScopeWindow, key::UInt64, h::UInt64, v::UInt64)
-    @inbounds m.entries[scopeslot(m, h)] = ScopeSlot(key, v)
+@inline function storekey!(t::Table{ScopeSlot}, key::UInt64, val::Integer)
+    unsafe_store!(slotat(t, scopehash(key)), ScopeSlot(key, UInt64(val) % UInt64))
     return nothing
 end
-mutable struct Memo{S <: Union{Entry, ScopeSlot}}
-    entries::Memory{S}
+
+# Yes-or-no answers about a pair of values. Handles stay below 2^30, so a slot
+# keeps a presence bit and the answer beside the pair.
+const FLAG_PRESENT = UInt64(1) << 31
+const FLAG_RESULT = UInt64(1) << 63
+struct PairSlot
+    bits::UInt64
+end
+# The answer stored for the pair: -1 when absent, else 0 or 1.
+@inline function fetchflag(t::Table{PairSlot}, key::UInt64)::Int
+    x = unsafe_load(slotat(t, scopehash(key))).bits
+    return x & ~FLAG_RESULT == key | FLAG_PRESENT ? Int(x >> 63) : -1
+end
+@inline function storeflag!(t::Table{PairSlot}, key::UInt64, answer::Bool)
+    unsafe_store!(slotat(t, scopehash(key)), PairSlot(key | FLAG_PRESENT | UInt64(answer) << 63))
+    return nothing
+end
+
+# What an open expression evaluated or inferred to. `key` holds the first copy
+# of the expression with the substitution and mode. An expression of up to four
+# variables is found by their values in order, in `lo` and `hi`. Any other one
+# keeps the scope of the last use there; see `recallwide`.
+struct OpenSlot
+    key::UInt64
+    lo::UInt64
+    hi::UInt64
+    val::UInt64
+end
+@inline function openslot(t::Table{OpenSlot}, key::UInt64, lo::UInt64, hi::UInt64)::Ptr{OpenSlot}
+    return slotat(t, mix(mix(scopehash(key), lo), hi))
+end
+
+# Exact tables that grow, for data that outlives the value store. The payload is never zero.
+mutable struct Memo
+    table::Table{ScopeSlot}
     count::Int
-    # The capacity a table starts with and returns to when recycled.
-    base::Int
-    const space::Space
 end
-function Memo{S}(n::Int) where {S}
-    return Memo{S}(zeromemory(S, n), 0, n, Space())
-end
-function Memo(n::Int = 1024)
-    return Memo{Entry}(n)
-end
-function Base.length(m::Memo)
-    return m.count
-end
-function clear!(m::Memo)
-    if m.count == 0
-        return
+Memo(n::Int = 1 << 10) = Memo(Table{ScopeSlot}(n), 0)
+Base.length(m::Memo) = m.count
+# The slot of the key, or the vacant one where it belongs.
+@inline function findslot(t::Table{ScopeSlot}, key::UInt64)::Ptr{ScopeSlot}
+    i = scopehash(key) & t.mask
+    while true
+        p = slotptr(t, i)
+        x = unsafe_load(p)
+        if x.key == key || iszero(x.val)
+            return p
+        end
+        i = (i + 1) & t.mask
     end
-    zerofill!(m.entries)
-    m.count = 0
-    return nothing
+    return
 end
-# The smallest power of two that is at least `n`.
-function pow2ceil(n::Int)
-    return n <= 1 ? 1 : 1 << (64 - leading_zeros(n - 1))
-end
-# Empty a scratch table. One that grew beyond what its last user needed is
-# replaced by a vacant table of that size, so later clears do not rewrite
-# memory that no group fills.
-function recycle!(m::Memo{S}) where {S}
-    n = max(m.base, pow2ceil(4m.count))
-    if !(n < length(m.entries))
-        return clear!(m)
-    end
-    m.entries = vacated(m.space, m.entries, n)
-    m.count = 0
-    return nothing
-end
-
-@inline pairhash(a::UInt64, b::UInt32)::UInt64 = mix(scopehash(a), UInt64(b))
-const Key = Tuple{UInt64, UInt32}
-@inline function keyhash(k::Key)
-    return pairhash(k[1], k[2])
-end
-@inline function scopehash(key::UInt64)
-    return mix(UInt64(0xffffffff), key)
-end
-function slothash(x::Entry)
-    return pairhash(x.first, x.second)
-end
-function slothash(x::ScopeSlot)
-    return scopehash(x.key)
-end
-function matches(x::Entry, k::Key)
-    return x.first == k[1] && x.second == k[2]
-end
-function matches(x::ScopeSlot, k::UInt64)
-    return x.key == k
-end
-function makeslot(::Type{Entry}, k::Key, v::UInt32)
-    return Entry(k[1], k[2], v)
-end
-function makeslot(::Type{ScopeSlot}, k::UInt64, v::UInt64)
-    return ScopeSlot(k, v)
-end
-# Bounded exact-key cache for trimmed environments; collisions evict.
-struct TrimWindow
-    entries::Memory{Entry}
-end
-function TrimWindow(n::Int)
-    return TrimWindow(zeromemory(Entry, n))
-end
-function clear!(m::TrimWindow)
-    return (zerofill!(m.entries); nothing)
-end
-function memoget(m::TrimWindow, key::Key, h::UInt64)::UInt32
-    x = @inbounds m.entries[Int(h & (length(m.entries) - 1)) + 1]
-    return matches(x, key) ? x.val : UInt32(0)
-end
-function memoput!(m::TrimWindow, key::Key, h::UInt64, v::UInt32)::Bool
-    @inbounds m.entries[Int(h & (length(m.entries) - 1)) + 1] = makeslot(Entry, key, v)
-    return false
-end
-
 # The payload stored under the key, or zero.
-function memoget(m::Memo{Entry}, key::Key, h::UInt64)
-    return memopayload(m.entries, key, h)
-end
-function memoget(m::Memo{ScopeSlot}, key::UInt64, h::UInt64)
-    return memopayload(m.entries, key, h)
-end
-function memopayload(entries::Memory, key, h::UInt64)
-    mask = length(entries) - 1
-    i = (h & mask) % Int + 1
-    return @inbounds while true
-        x = entries[i]
-        if iszero(x.val) || matches(x, key)
-            return x.val
-        end
-        i = (i & mask) + 1
+@inline memoget(m::Memo, key::UInt64)::UInt64 = unsafe_load(findslot(m.table, key)).val
+function memoput!(m::Memo, key::UInt64, val::UInt64)
+    p = findslot(m.table, key)
+    m.count += iszero(unsafe_load(p).val)
+    unsafe_store!(p, ScopeSlot(key, val))
+    if 2 * m.count > capacity(m.table)
+        growmemo!(m)
     end
+    return nothing
 end
-# Store a nonzero payload and tell the caller if the table needs to grow.
-function memoput!(m::Memo{S}, key, h::UInt64, v)::Bool where {S}
-    entries = m.entries
-    mask = length(entries) - 1
-    i = (h & mask) % Int + 1
-    x = makeslot(S, key, v)
-    return @inbounds while true
-        old = entries[i]
-        if iszero(old.val)
-            entries[i] = x
-            m.count += 1
-            return 2m.count > length(entries)
+@noinline function growmemo!(m::Memo)
+    old = m.table
+    new = Table{ScopeSlot}(8 * capacity(old))
+    for i in UInt64(0):old.mask
+        x = unsafe_load(slotptr(old, i))
+        if !iszero(x.val)
+            unsafe_store!(findslot(new, x.key), x)
         end
-        if matches(old, key)
-            entries[i] = x
-            return false
-        end
-        i = (i & mask) + 1
     end
+    release!(old)
+    m.table = new
+    return nothing
 end
-# Grow probe tables in larger steps than the append-only store. Rehashing
-# touches every occupied slot even when the backing space grows in place.
-function tablesize(n::Int)
-    return n < 1 << 23 ? 8n : 2n
+
+# The next size of a table of handles. Every occupied slot is inserted again
+# when a table grows, so large ones skip the sizes in between; memory that is
+# never touched costs nothing.
+function grownsize(n::Int)
+    return n < 1 << 20 ? 8n : 4n
 end
-# Rehash into a table of the next size; `scratch` may stage the old entries.
-function grow!(m::Memo{S}, scratch::Space) where {S}
-    old, entries = regrown(m.space, scratch, m.entries, tablesize(length(m.entries)))
-    mask = length(entries) - 1
-    for x in old
-        if iszero(x.val)
+
+# Interned environments by head value and tail. A slot holds the handle; a
+# probe compares the record.
+@inline scopekey(v::Value, env::Env)::UInt64 = word(v) | word(env) << 32
+@inline function pushenv(e, env::Env, v::Value)::Env
+    t = e.scopes
+    i = scopehash(scopekey(v, env)) & t.mask
+    while true
+        x = Env(unsafe_load(slotptr(t, i)))
+        if isempty(x)
+            break
+        end
+        if envhead(e, x) == v && envtail(e, x) == env
+            return x
+        end
+        i = (i + 1) & t.mask
+    end
+    unsafe_store!(slotptr(t, i), (e.nenvs + Int32(1)) % UInt32)
+    return newenv!(e, env, v)
+end
+# Insert the environments after handle `base` into a larger table.
+function growscopes!(e, base::Int32)
+    release!(e.scopes)
+    t = Table{UInt32}(grownsize(capacity(e.scopes)))
+    for n in (base + Int32(1)):e.nenvs
+        i = scopehash(scopekey(envhead(e, Env(n)), envtail(e, Env(n)))) & t.mask
+        while !iszero(unsafe_load(slotptr(t, i)))
+            i = (i + 1) & t.mask
+        end
+        unsafe_store!(slotptr(t, i), n % UInt32)
+    end
+    e.scopes = t
+    return nothing
+end
+
+# Interned values. A slot packs the hash of a value in its low half and the
+# handle above it. Whoever probes compares the record.
+@inline internslot(h::UInt32, v::Value)::UInt64 = UInt64(h) | word(v) << 32
+# Append a value that is not in the table yet, at the vacant slot `i` that its probe ended at.
+@inline function addvalue!(e, i::UInt64, h::UInt32, r::Rec, sub::Int32 = Int32(0))::Value
+    unsafe_store!(slotptr(e.interned, i), internslot(h, Value(e.count + Int32(1))))
+    return newvalue!(e, r, sub)
+end
+# Interned values outnumber the other handles, so their table steps by eight and then goes straight to a
+# size that a store within the budget leaves sparse: short probes save more than the smaller table would.
+function internedsize(n::Int)::Int
+    if n < 1 << 24
+        return min(1 << 26, 8n)
+    end
+    return n < 1 << 26 ? 1 << 28 : 2n
+end
+function growinterned!(e)
+    old = e.interned
+    new = Table{UInt64}(internedsize(capacity(old)))
+    for j in UInt64(0):old.mask
+        s = unsafe_load(slotptr(old, j))
+        if iszero(s)
             continue
         end
-        i = (slothash(x) & mask) % Int + 1
-        while !iszero(@inbounds entries[i].val)
-            i = (i & mask) + 1
+        i = s & 0xffffffff & new.mask
+        while !iszero(unsafe_load(slotptr(new, i)))
+            i = (i + 1) & new.mask
         end
-        @inbounds entries[i] = x
+        unsafe_store!(slotptr(new, i), s)
     end
-    m.entries = entries
+    release!(old)
+    e.interned = new
     return nothing
 end
 
-# Interned environments by head value and tail. A slot holds only the
-# environment handle, zero when vacant; a probe compares the stored record.
-mutable struct EnvTable
-    slots::Memory{UInt32}
-    count::Int
-    const space::Space
-end
-function EnvTable(n::Int)
-    return EnvTable(zeromemory(UInt32, n), 0, Space())
-end
-function Base.length(m::EnvTable)
-    return m.count
-end
-function clear!(m::EnvTable)
-    if m.count == 0
-        return
-    end
-    zerofill!(m.slots)
-    m.count = 0
-    return nothing
-end
-# Pack the two 32-bit handles in record order so an exact match on
-# little-endian machines can compare both with a single load.
-envpair(head::Value, tail::Env) = word(head) | (word(tail) << 32)
-envhash(head::Value, tail::Env)::UInt64 = scopehash(envpair(head, tail))
-# Return the interned environment or zero, and the slot where it belongs.
-function envlookup(m::EnvTable, envs::Memory{EnvRec}, head::Value, tail::Env)::Tuple{UInt32, Int}
-    slots = m.slots
-    mask = length(slots) - 1
-    i = (envhash(head, tail) & mask) % Int + 1
-    return @inbounds while true
-        x = slots[i]
-        if iszero(x)
-            return x, i
+# Intern a value that its first three fields and its kind describe: anything but a spine or a closure.
+@inline function intern!(e, r::Rec)::Value
+    w0 = UInt64(r.flags) | UInt64(r.a % UInt32) << 32
+    w1 = UInt64(r.b % UInt32) | UInt64(r.c % UInt32) << 32
+    h = mix(scopehash(w0), w1) % UInt32
+    t = e.interned
+    i = UInt64(h) & t.mask
+    while true
+        s = unsafe_load(slotptr(t, i))
+        if iszero(s)
+            return addvalue!(e, i, h, r)
         end
-        r = envs[x]
-        if envpair(r.head, r.tail) == envpair(head, tail)
-            return x, i
+        v = Value(s >> 32)
+        if s % UInt32 == h && sameheader(recptr(e, v), w0, w1)
+            return v
         end
-        i = (i & mask) + 1
+        i = (i + 1) & t.mask
     end
+    return
 end
-# The supplied slot must still be vacant.
-function envinsert!(m::EnvTable, slot::Int, env::UInt32)::Bool
-    @inbounds m.slots[slot] = env
-    m.count += 1
-    return 2m.count > length(m.slots)
-end
-function grow!(m::EnvTable, scratch::Space, envs::Memory{EnvRec})
-    old, m.slots = regrown(m.space, scratch, m.slots, tablesize(length(m.slots)))
-    mask = length(m.slots) - 1
-    for x in old
-        if iszero(x)
-            continue
-        end
-        r = @inbounds envs[x]
-        i = (envhash(r.head, r.tail) & mask) % Int + 1
-        while !iszero(@inbounds m.slots[i])
-            i = (i & mask) + 1
-        end
-        @inbounds m.slots[i] = x
-    end
-    return nothing
-end
-
-# Typed access to the table named by `t`, a field of the checker's tables.
-# A value or environment payload is its handle; a flag is stored as one plus
-# its value so that zero still means absent.
-function table(e, ::Val{F}) where {F}
-    return getfield(e.tables, F)
-end
-@noinline growtable!(e, t::Val) = (grow!(table(e, t), e.rehash); release!(e.rehash))
-# Grow the checker's own memo named by `t`.
-@noinline growfield!(e, ::Val{F}) where {F} = (grow!(getfield(e, F), e.rehash); release!(e.rehash))
-getvalue(e, t::Val, k::Union{Key, UInt64}, h::UInt64)::Value = Value(memoget(table(e, t), k, h) % Int32)
-function putvalue!(e, t::Val, k::Key, h::UInt64, v::Value)::Value
-    if memoput!(table(e, t), k, h, word(v) % UInt32)
-        growtable!(e, t)
-    end
-    return v
-end
-function putvalue!(e, t::Val, k::UInt64, h::UInt64, v::Value)::Value
-    if memoput!(table(e, t), k, h, word(v))
-        growtable!(e, t)
-    end
-    return v
-end
-getenv(e, t::Val, k::Key, h::UInt64)::Env = Env(memoget(table(e, t), k, h) % Int32)
-function putenv!(e, t::Val, k::Key, h::UInt64, env::Env)::Env
-    if memoput!(table(e, t), k, h, word(env) % UInt32)
-        growtable!(e, t)
-    end
-    return env
-end
-# The flag stored under the key: -1 when absent, else 0 or 1.
-getflag(e, t::Val, k::Key, h::UInt64)::Int = memoget(table(e, t), k, h) % Int - 1
-function putflag!(e, t::Val, k::Key, h::UInt64, r::Bool)
-    if memoput!(table(e, t), k, h, UInt32(r) + UInt32(1))
-        growtable!(e, t)
-    end
-    return nothing
-end
-
-# Keys.
-function nodeword(a::Int32, b::Int32)
-    return UInt64(reinterpret(UInt32, a)) << 32 | UInt64(reinterpret(UInt32, b))
-end
-# An expression evaluated or inferred in an interned environment.
-EnvKey(id::Int32, s::Int32, env::Env)::Key = (nodeword(id, s), word(env) % UInt32)
-ClosedKey(id::Int32, s::Int32)::Key = (nodeword(id, s), UInt32(0))
-# A pair of values, ordered as given.
-PairKey(a::Value, b::Value)::Key = (word(a), word(b) % UInt32)
-# An environment restricted to the slots named by a mask.
-TrimKey(env::Env, mask::UInt64)::Key = (mask, word(env) % UInt32)
-# A projection out of a value.
-ProjKey(source::Value, name::Int32, index::Int32)::Key = (nodeword(name, index), word(source) % UInt32)
-# A computation rule of a recursor for a constructor at universe arguments.
-RuleKey(rec::Int32, ctor::Int32, levels::Int32)::Key = (nodeword(rec, ctor), reinterpret(UInt32, levels))
-# A local introduced at a binder depth for a domain.
-LocalKey(depth::Int, dom::Value)::Key = (UInt64(depth), word(dom) % UInt32)
-
-# Interned neutral spines, probed without building the argument vector.
-# Each nonzero slot packs the hash in the low half and the app handle above it.
-mutable struct SpineTable
-    slots::Memory{UInt64}
-    mask::Int
-    count::Int
-    base::Int
-    const space::Space
-end
-function SpineTable(n::Int = 1 << 14)
-    return SpineTable(zeromemory(UInt64, n), n - 1, 0, n, Space())
-end
-function clear!(t::SpineTable)
-    if t.count == 0
-        return
-    end
-    zerofill!(t.slots)
-    return t.count = 0
-end
-# As `recycle!` for a `Memo`.
-function recycle!(t::SpineTable)
-    n = max(t.base, pow2ceil(4t.count))
-    if !(n < length(t.slots))
-        return clear!(t)
-    end
-    t.slots = vacated(t.space, t.slots, n)
-    t.mask = n - 1
-    t.count = 0
-    return nothing
+# Whether a record has these fields, whatever is known about its openness.
+@inline function sameheader(p::Ptr{UInt8}, w0::UInt64, w1::UInt64)::Bool
+    return iszero((load(UInt64, p) ⊻ w0) & ~UInt64(OPENNESS)) && load(UInt64, p, 8) == w1
 end

@@ -72,7 +72,7 @@ function auditcase(t, v, depth)
     if isnothing(rule) || rule.ctorparams != params || rule.nfields != fields
         throw(UnsupportedRecursion())
     end
-    rhs = rulevalue(e, h, ctor, rule)
+    rhs = rulevalue(e, h, rule)
     requireform(!isnone(rhs))
     return applyrule(e, rhs, v, prefix, major, m, rule.nfields)
 end

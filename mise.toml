@@ -1,0 +1,59 @@
+[tools]
+julia = "1.14.0-rc1"
+lean = "4.38.0-rc1"
+python = "3.12.16"
+uv = "0.14.0"
+
+[env]
+JULIA_DEPOT_PATH = "{{config_root}}/.julia-runtime/depot:"
+MODULAR_CRASH_REPORTING_ENABLED = "false"
+MODULAR_TELEMETRY_ENABLED = "false"
+MODULAR_THREAD_BUSY_WAIT_US = "0"
+UV_PYTHON = "3.12.16"
+UV_PYTHON_PREFERENCE = "system"
+
+[tasks.setup]
+description = "Install package dependencies for lean.jl and lojok"
+depends = ["lean-setup", "lojok-setup"]
+
+[tasks.lean-setup]
+description = "Instantiate the lean.jl project and tools Julia environments"
+run = [
+  "julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'",
+  "julia --startup-file=no --project=tools -e 'using Pkg; Pkg.instantiate()'",
+]
+
+[tasks.lean-check]
+description = "Check an NDJSON export with lean.jl (args: FILE)"
+run = "julia --startup-file=no --threads=1 --project=. bin/check.jl"
+
+[tasks.lean-test]
+description = "Run the lean.jl package tests"
+run = "julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'"
+
+[tasks.lean-format]
+description = "Check Julia formatting with the tools project"
+run = "julia --startup-file=no --project=tools tools/format.jl --check"
+
+[tasks.lean-jetls]
+description = "Run JETLS static checks"
+run = "julia --startup-file=no --project=tools tools/jetls.jl"
+
+[tasks.lojok-setup]
+description = "Install lojok's pinned Python and Mojo toolchain with uv"
+dir = "lojok"
+run = "uv sync --frozen"
+
+[tasks.lojok-build]
+description = "Build lojok with the pinned Mojo toolchain"
+dir = "lojok"
+run = "scripts/build.sh"
+
+[tasks.lojok-check]
+description = "Check an NDJSON export with lojok (args: FILE)"
+run = "lojok/build/lojok"
+
+[tasks.lojok-test]
+description = "Run the tracked lojok fixture tests"
+dir = "lojok"
+run = "python3 scripts/run_tests.py --jobs 2 tests/copies tests/inductive tests/loader tests/opaque tests/parallel tests/prelude tests/v438"

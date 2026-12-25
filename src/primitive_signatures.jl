@@ -312,7 +312,7 @@ function enableprimitive!(e::ExportEnv, id)
         decidable = e.parts[(Int32(1), "Decidable")]
         ctors = e.families[decidable][3]
         e.ite = length(ctors) == 1 ? (id, only(ctors), Int32(0)) : (id, ctors[1], ctors[2])
-        if e.alpha
+        if e.expensive
             e.itehead = e.ite[1]
         end
     end

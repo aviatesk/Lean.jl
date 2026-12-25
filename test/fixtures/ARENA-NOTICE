@@ -21,3 +21,12 @@ integer-primitives.ndjson was regenerated with Lean 4.36.0 from Lean's
 Apache-2.0-licensed Init sources using:
   leanexport Init -- Int.add Int.sub Int.neg Int.mul
 Lean source: https://github.com/leanprover/lean4/tree/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9/src/Init
+
+The ten bad-prelude/*-lit.ndjson files are unmodified copies from
+https://github.com/leanprover/lean-kernel-arena/tree/1f2912937111cd9c97f9c980540207c8eb161fe6/tests/bad-prelude
+(Lean 4.38.0-rc1, leanexport 3.2.0). The same ARENA-LICENSE applies.
+
+The seven arena-verdicts/*.ndjson files are unmodified copies from the
+2026-12-23 public Arena suite (Lean 4.38.0-rc1, leanexport 3.2.0;
+archive SHA-256 6aa7aef680f2c6af77fe3f17ce542a0d7c3ee533d618563c40a10b4637713340).
+The same ARENA-LICENSE applies.

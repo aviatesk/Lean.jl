@@ -28,15 +28,15 @@ function Token(text::String)
 end
 
 # Token words and packed decimal groups put the first input byte in the low bits.
-function load64(q::Ptr{UInt8})
+@inline function load64(q::Ptr{UInt8})
     return ltoh(unsafe_load(Ptr{UInt64}(q)))
 end
-function byteat(base::Ptr{UInt8}, p::Int)
+@inline function byteat(base::Ptr{UInt8}, p::Int)
     return unsafe_load(base + (p - 1))
 end
 
 # Whether token `t` occurs at offset `p`.
-function hastoken(base::Ptr{UInt8}, p::Int, t::Token)::Bool
+@inline function hastoken(base::Ptr{UInt8}, p::Int, t::Token)::Bool
     q = base + (p - 1)
     d = (load64(q) ⊻ t.words[1]) & t.masks[1]
     d |= (load64(q + 8) ⊻ t.words[2]) & t.masks[2]
@@ -47,13 +47,14 @@ end
 
 # The number of ASCII digits starting the little-endian word. A carry out of
 # a byte only reaches later bytes, after the first non-digit.
-function leadingdigits(word::UInt64)::Int
+@inline function leadingdigits(word::UInt64)::Int
     x = word ⊻ 0x3030303030303030
     nondigit = (x | (x + 0x0606060606060606)) & 0xf0f0f0f0f0f0f0f0
     return trailing_zeros(nondigit) >> 3
 end
+@inline digit(c::UInt8) = c - 0x30 <= 0x09
 # The value of eight decimal digits, one per byte, most significant first.
-function scalardigits(digits::UInt64)::Int
+@inline function scalardigits(digits::UInt64)::Int
     # Form four pairs. Two independent products accumulate the alternating
     # pairs at their decimal weights in the high word, without low-word carry.
     pairs = digits * UInt64(10) + (digits >> 8)
@@ -103,13 +104,14 @@ end
 const POWERS10 = (10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000)
 # A decimal value of at most eighteen digits and the offset after it, or
 # (0, 0). Name components may exceed the Int32 range of export IDs.
-function wideindex(base::Ptr{UInt8}, p::Int)::Tuple{Int, Int}
+@inline function wideindex(base::Ptr{UInt8}, p::Int)::Tuple{Int, Int}
     w = load64(base + (p - 1))
-    if leadingdigits(w) < 8
-        return index(base, p)
-    end
-    if (w & 0xff) == 0x30
+    n = leadingdigits(w)
+    if n == 0 || (n > 1 && (w & 0xff) == 0x30)
         return (0, 0)
+    end
+    if n < 8
+        return (swardigits((w & DIGIT_BITS) << (8 * (8 - n))), p + n)
     end
     return widetail(base, p + 8, swardigits(w & DIGIT_BITS))
 end
@@ -188,23 +190,22 @@ const T_IE_KEY = Token(",\"ie\":")
 const T_CONST = Token("{\"const\":{\"name\":")
 const T_US = Token(",\"us\":[")
 
-# Match a known six- to eight-digit expression ID and the record terminator.
-function predictapp(base::Ptr{UInt8}, p::Int, id::Int)::Int
+# Match a known six- to nine-digit expression ID and the record terminator.
+@inline function predictapp(base::Ptr{UInt8}, p::Int, id::Int)::Int
     hi, lo = divrem(id, 10000)
-    return predictapp(base, p, id, UInt64(@inbounds DECIMAL4[hi + 1]), lo)
+    return matchidsuffix(base, p, appprefix(hi), lo, appdigits(id), 0x0a7d)
 end
-@inline function predictapp(base, p, id, prefix, lo)
-    digits = prefix | (UInt64(@inbounds DECIMAL4[lo + 1]) << 32)
-    q = base + p - 1
-    if id < 1_000_000
-        expected = (digits >> 16) | 0x0a7d000000000000
-        return load64(q) == expected ? p + 8 : 0
+# Runs never carry past the four low digits. Keep the optional ninth
+# digit above the four prefix bytes, separate from the low-digit table.
+@inline function appprefix(hi)
+    if hi < 10000
+        return UInt64(@inbounds DECIMAL4[hi + 1])
     end
-    if id < 10_000_000
-        expected = (digits >> 8) | 0x7d00000000000000
-        return (load64(q) == expected && unsafe_load(q + 8) == 0x0a) ? p + 9 : 0
-    end
-    return (load64(q) == digits && ltoh(unsafe_load(Ptr{UInt16}(q + 8))) == 0x0a7d) ? p + 10 : 0
+    lead, middle = divrem(hi, 10000)
+    return UInt64(@inbounds DECIMAL4[middle + 1]) | (UInt64(48 + lead) << 32)
+end
+@inline function appdigits(id)
+    return id < 1_000_000 ? 6 : id < 10_000_000 ? 7 : id < 100_000_000 ? 8 : 9
 end
 
 # Positions are valid references to existing, densely numbered objects.
@@ -315,98 +316,6 @@ end
     return nothing
 end
 
-# Within a dense run only the first id slots are initialized. Never use
-# the reserved array length for a reference or for checking a new ID.
-@inline function storeapp!(e, id, fn, arg)
-    f, a = (fn + 1) % Int32, (arg + 1) % Int32
-    @inbounds begin
-        fnode, anode = e.nodes[f], e.nodes[a]
-        n = denseapplication(fnode, anode, f, a)
-        if n.packed == packedsupport(SUPPORT_SATURATED)
-            return false
-        end
-        recordprefix!(e, f, fnode)
-        e.masks[id + 1] = e.masks[f] | e.masks[a]
-        e.nodes[id + 1] = n
-    end
-    return true
-end
-
-# Block padding makes this unaligned 32-byte load valid. Bit i marks a
-# non-digit at offset i. Unsigned subtraction wraps for bytes below '0'.
-@inline function nondigits32(ptr::Ptr{UInt8})
-    bytes = unsafe_load(Ptr{NTuple{32, VecElement{UInt8}}}(ptr))
-    bits = ntuple(i -> UInt32(bytes[i].value - 0x30 > 0x09) << (i - 1), Val(32))
-    return reduce(|, bits)
-end
-
-# The first non-digit of each field locates its separator. Match all
-# separator bytes and reject leading zeroes before assembling a number.
-@inline function densefields(base, p)
-    mask = nondigits32(base + (p - 1))
-    na = trailing_zeros(mask)
-    if !(1 <= na <= 8 && shorttoken(base, p + na, T_FN))
-        return 0, 0, 0
-    end
-    q = p + na + T_FN.len
-    nf = trailing_zeros(mask >> (na + T_FN.len))
-    if !(1 <= nf <= 8 && shorttoken(base, q + nf, T_IE))
-        return 0, 0, 0
-    end
-    x, y = load64(base + p - 1), load64(base + q - 1)
-    if (na > 1 && x & 0xff == 0x30) || (nf > 1 && y & 0xff == 0x30)
-        return 0, 0, 0
-    end
-    a, f = decimalpair((x & DIGIT_BITS) << ((-8na) & 63), (y & DIGIT_BITS) << ((-8nf) & 63))
-    return a, f, q + nf + T_IE.len
-end
-
-# Only the single-word delimiters T_FN and T_IE occur within a dense pair.
-@inline function shorttoken(base, p, t)
-    return ((load64(base + (p - 1)) ⊻ t.words[1]) & t.masks[1]) == 0
-end
-
-# Consume at most the reserved slots. Leave all irregular records, including
-# wide supports and sparse references, to the normal single-record path.
-@inline function fillapps!(e, base, p, last, id, limit, prefix, first)
-    while (p <= last && id < limit)
-        if !hastoken(base, p, T_APP)
-            break
-        end
-        arg, fn, start = densefields(base, p + T_APP.len)
-        if start == 0 || max(arg, fn) >= id
-            break
-        end
-        next = predictapp(base, start, id, prefix, id - first)
-        if next == 0 || !storeapp!(e, id, fn, arg)
-            break
-        end
-        p = next
-        id += 1
-    end
-    return p, id
-end
-
-# Grow both arrays once per run, then expose only the initialized prefix.
-@noinline function apprun!(e::ExportEnv, base, p, last)
-    id = length(e.nodes)
-    if !(100_000 <= id < 100_000_000 && e.termids.firstgap == typemax(Int32))
-        return p, 0
-    end
-    # Keep the high four digits fixed for the run. The next carry is
-    # also an upper bound on the number of slots that can be filled.
-    hi, lo = divrem(id, 10000)
-    prefix = UInt64(@inbounds DECIMAL4[hi + 1])
-    first = id - lo
-    limit = min(id + 256, first + 10000)
-    @inline resize!(e.nodes, limit)
-    @inline resize!(e.masks, limit)
-    q, count = fillapps!(e, base, p, last, id, limit, prefix, first)
-    @inline resize!(e.nodes, count)
-    @inline resize!(e.masks, count)
-    return q, count - id
-end
-
 # Record the exact support of the application just appended when it saturates.
 @noinline function widenapplication!(e::ExportEnv, f::Int32, a::Int32)
     e.widesupports[Int32(length(e.masks))] = max(exprfacts(e, f).support, exprfacts(e, a).support)
@@ -414,7 +323,7 @@ end
 end
 @inline function trydenseapp!(e::ExportEnv, base::Ptr{UInt8}, start::Int, fn::Int, arg::Int)::Int
     id = length(e.nodes)
-    if 100_000 <= id < 100_000_000 && e.termids.firstgap == typemax(Int32) && fn < id && arg < id
+    if 100_000 <= id < 1_000_000_000 && e.termids.firstgap == typemax(Int32) && fn < id && arg < id
         j = predictapp(base, start, id)
         if j != 0
             pushdenseapp!(e, fn, arg)
@@ -851,12 +760,12 @@ end
     return pushname!(e, id, name) ? p + n + T_STR_END.len : 0
 end
 # The rest of `{"in":I,"num":{"i":V,"pre":P}}` after `"i":`.
-function fastnumber!(e::ExportEnv, base::Ptr{UInt8}, p::Int, id::Int)::Int
+@inline function fastnumber!(e::ExportEnv, base::Ptr{UInt8}, p::Int, id::Int)::Int
     value, i = wideindex(base, p)
     if !(i != 0 && hastoken(base, i, T_PRE))
         return 0
     end
-    parent, i = index(base, i + T_PRE.len)
+    parent, i = denseindex(base, i + T_PRE.len, Val(true))
     if !(i != 0 && hastoken(base, i, T_END2))
         return 0
     end
@@ -870,12 +779,12 @@ function fastname!(e::ExportEnv, base::Ptr{UInt8}, p::Int)::Int
     if !(hastoken(base, p, T_IN))
         return 0
     end
-    id, i = index(base, p + T_IN.len)
+    id, i = denseindex(base, p + T_IN.len, Val(true))
     if !(i != 0 && e.nameids.firstgap == typemax(Int32) && id == length(e.names))
         return 0
     end
     if hastoken(base, i, T_STR_PRE)
-        parent, j = index(base, i + T_STR_PRE.len)
+        parent, j = denseindex(base, i + T_STR_PRE.len, Val(true))
         if !(j != 0 && hastoken(base, j, T_STR_KEY))
             return 0
         end

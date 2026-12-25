@@ -2,13 +2,13 @@
 # Fresh locals have identity, so dependent codomains must use the right binder.
 function quotient!(e::ExportEnv, d)
     kind = d["kind"]
-    if !(kind in ("type", "ctor", "lift", "ind"))
+    if !(kind isa String && kind in ("type", "ctor", "lift", "ind"))
         reject("unknown quotient kind")
     end
     qid = get(e.parts, (Int32(1), "Quot"), 0)
     id = quotientname(e, d, kind, qid)
     ps = names(e, d["levelParams"])
-    if !(length(ps) == (kind == "lift" ? 2 : 1) && allunique(ps) && !(1 in ps))
+    if !(length(ps) == (kind == "lift" ? 2 : 1) && distinct(ps) && !(1 in ps))
         reject("incorrect quotient universe parameters")
     end
     us = paramlevels(e, ps)
@@ -55,7 +55,7 @@ function quotientlocal(e, cur, message)
     if !(rec(e, cur).pi)
         reject(message)
     end
-    return mkvar(e, 0, force(e, binderdom(e, cur)))
+    return mkvar(e, 0, binderdom(e, cur))
 end
 
 # Only the validated equality inductive with refl : Eq A a a can

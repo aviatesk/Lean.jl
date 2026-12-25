@@ -47,6 +47,37 @@ jobs:
           echo "$EXPORT_SHA  Mathlib.ndjson" | sha256sum -c -
           wc -lc Mathlib.ndjson
 
+  correctness:
+    needs: export
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: Mathlib.ndjson
+          key: mathlib-${{ env.EXPORT_SHA }}
+          fail-on-cache-miss: true
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.14.0-rc1'
+      - name: Check complete Mathlib independently of hardware counters
+        run: |
+          set -euo pipefail
+          echo "$EXPORT_SHA  Mathlib.ndjson" | sha256sum -c -
+          julia -O3 --min-optlevel=3 --inline=yes --startup-file=no --threads=1 --project=. -e 'using Lean'
+          /usr/bin/time -v -o mathlib.time julia -O3 --min-optlevel=3 --inline=yes --startup-file=no --threads=1 --project=. bin/check.jl Mathlib.ndjson
+      - name: Report resource usage
+        if: always()
+        run: |
+          if test -f mathlib.time; then
+            cat mathlib.time
+            cat mathlib.time >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   measure:
     needs: export
     runs-on: ubuntu-24.04

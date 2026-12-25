@@ -107,7 +107,7 @@ function rehash!(p::NamePool)
     return
 end
 
-function insertname!(p::NamePool, slot::Int, tag::UInt32, parent::Int32, label::Int, len::Int)::Int32
+@inline function insertname!(p::NamePool, slot::Int, tag::UInt32, parent::Int32, label::Int, len::Int)::Int32
     id = length(p.parents) + 1
     push!(p.parents, parent)
     push!(p.labels, label)
@@ -132,7 +132,7 @@ end
 
 # The name `parent.text`; `ptr` must stay valid for the call. `checked` is
 # `Val(true)` unless the text is followed by at least seven readable bytes.
-function internname!(p::NamePool, parent::Int32, ptr::Ptr{UInt8}, len::Int, checked::Val)::Int32
+@inline function internname!(p::NamePool, parent::Int32, ptr::Ptr{UInt8}, len::Int, checked::Val)::Int32
     key = TextKey(parent, ptr, len)
     tag = texthash(key, checked)
     id, slot = lookupslot(p, tag, key)
@@ -141,7 +141,7 @@ function internname!(p::NamePool, parent::Int32, ptr::Ptr{UInt8}, len::Int, chec
     end
     return insertname!(p, slot, tag, parent, pooltext!(p, ptr, len), len)
 end
-function internnumber!(p::NamePool, parent::Int32, value::Int)::Int32
+@inline function internnumber!(p::NamePool, parent::Int32, value::Int)::Int32
     key = NumberKey(parent, value)
     tag = numberhash(key)
     id, slot = lookupslot(p, tag, key)

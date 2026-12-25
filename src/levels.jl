@@ -130,8 +130,37 @@ ueq(u, a, b)::Bool = a == b || unequalforms(u, a, b)
         return false
     end
     return get!(u.equalities, minmax(a, b)) do
-        return ueq(u, a, b, Dict{Int32, Int}())
+        return samemaxterms(u, a, b) || ueq(u, a, b, Dict{Int32, Int}())
     end
+end
+
+# Max is associative, commutative and idempotent even over imax terms.
+# Compare sets of its operands before splitting on parameter positivity.
+function samemaxterms(u, a, b)::Bool
+    if !(u.nodes[a].tag == LMax && u.nodes[b].tag == LMax)
+        return false
+    end
+    return maxterms(u, a) == maxterms(u, b)
+end
+
+function maxterms(u, id)
+    terms = Set{Int32}()
+    seen = Set{Int32}()
+    stack = Int32[id]
+    while !isempty(stack)
+        i = pop!(stack)
+        if i in seen
+            continue
+        end
+        push!(seen, i)
+        n = u.nodes[i]
+        if n.tag == LMax
+            push!(stack, n.a, n.b)
+        else
+            push!(terms, i)
+        end
+    end
+    return terms
 end
 
 function ueq(u, a, b, assumptions)::Bool

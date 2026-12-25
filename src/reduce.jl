@@ -25,6 +25,9 @@ end
 function tick!(e::ExportEnv)
     e.fuel -= 1
     if !(e.fuel > 0)
+        if e.probefuel == PROBE_HIDDEN
+            throw(ProbeExhausted())
+        end
         outoffuel(e)
     end
     return nothing
@@ -33,35 +36,30 @@ function outoffuel(e::ExportEnv)
     if e.probefuel >= 0
         throw(ProbeExhausted())
     end
-    if !e.alpha
+    if !e.expensive
         return enterexpensive!(e)
     end
     return decline("conversion step limit")
 end
 
 # The reduct of an application headed by a recursor or a projection, or NONE.
-@cycleinline function appstep(e::ExportEnv, head::Value, v::Value)::Value
-    k = kind(e, head)
-    if k == KCONST
-        return reducerec(e, head, v)
-    end
-    if k == KPROJ
-        f = projcore(e, head)
-        return f == head ? NONE : applyspine(e, f, v)
-    end
-    return NONE
-end
 @cycleinline function appcore(e::ExportEnv, v::Value)::Value
     known = getcore(e, v)
     if !(isnone(known))
         return known
     end
-    step = @appstep(e, apphead(e, v), v)
-    result = isnone(step) ? v : whnfcore(e, step)
-    if !(e.nomemo)
-        setcore!(e, v, result)
+    head = Value(rec(e, v).a)
+    hr = rec(e, head)
+    step = NONE
+    if hr.kind == KCONST
+        code = ordinal(getcore(e, head))
+        step = (code == 0 || code == 1) ? reducerec(e, head, hr.a, v) : NONE
+    elseif hr.kind == KPROJ
+        f = projcore(e, head)
+        step = f == head ? NONE : applyspine(e, f, v)
     end
-    return result
+    result = isnone(step) ? v : whnfcore(e, step)
+    return e.nomemo ? result : setcore!(e, v, result)
 end
 function whnfcore(e::ExportEnv, v::Value)::Value
     k = kind(e, v)
@@ -70,9 +68,6 @@ function whnfcore(e::ExportEnv, v::Value)::Value
     end
     if k == KPROJ
         return projcore(e, v)
-    end
-    if k == KDELAYED
-        return whnfcore(e, @force(e, v))
     end
     return v
 end
@@ -99,16 +94,12 @@ function reduceproj(e::ExportEnv, name::Int32, index::Int32, source::Value)::Val
     return ctorfield(e, name, index, s)
 end
 
-@noinline function reducerec(e::ExportEnv, c::Value, v::Value)::Value
-    name = constname(e, c)
+@inline function reducerec(e::ExportEnv, c::Value, name::Int32, v::Value)::Value
     if name == e.quotlift || name == e.quotind
         return reducequot(e, v, name == e.quotlift ? 6 : 5)
     end
     r = get(e.recursors, name, nothing)
-    if isnothing(r)
-        return NONE
-    end
-    return iota(e, c, v, r)
+    return isnothing(r) ? NONE : iota(e, c, v, r)
 end
 # Quot.lift f h (Quot.mk r a) and Quot.ind h (Quot.mk r a) apply their
 # fourth argument to `a`.
@@ -126,7 +117,7 @@ function reducequot(e::ExportEnv, v::Value, position::Int)::Value
         return NONE
     end
     f = applyval(e, argument(e, v, 4), argument(e, mk, 3))
-    return n == position ? f : apply(e, f, INPOOL, Int(rec(e, v).b) + position + 1, Int(rec(e, v).b) + n)
+    return n == position ? f : apply(e, f, after(arguments(e, v), position))
 end
 # The major premise of a recursor application, prepared for matching a rule.
 function iotamajor(e::ExportEnv, r::RecInfo, v::Value, major::Int)::Value
@@ -148,42 +139,29 @@ function iota(e::ExportEnv, c::Value, v::Value, r::RecInfo)::Value
     if isnothing(rule) || nargs(e, m) != rule.ctorparams + rule.nfields
         return NONE
     end
-    rhs = rulevalue(e, c, constname(e, ctor), rule)
+    rhs = rulevalue(e, c, rule)
     if isnone(rhs)
         return NONE
     end
     return applyrule(e, rhs, v, prefix, major, m, rule.nfields)
 end
 function applyrule(e::ExportEnv, rhs::Value, v::Value, prefix::Int, major::Int, m::Value, nfields::Int)::Value
-    base = e.stack.top
+    base = length(e.stack)
     args, fields = arguments(e, v), arguments(e, m)
-    for x in view(args, 1:prefix)
-        pushstack!(e, Val(:stack), x)
+    for xs in (firsts(args, prefix), after(fields, length(fields) - nfields), after(args, major)), x in xs
+        push!(e.stack, x)
     end
-    for x in view(fields, (length(fields) - nfields + 1):length(fields))
-        pushstack!(e, Val(:stack), x)
-    end
-    for x in view(args, (major + 1):length(args))
-        pushstack!(e, Val(:stack), x)
-    end
-    result = apply(e, rhs, ONSTACK, base + 1, e.stack.top)
+    result = apply(e, rhs, above(e.stack, base))
     truncate!(e.stack, base)
     return result
 end
-function rulevalue(e::ExportEnv, c::Value, ctor::Int32, rule::ComputationRule)::Value
-    name, levels = constname(e, c), constlevels(e, c)
-    key = RuleKey(name, ctor, levels)
-    h = keyhash(key)
-    known = getvalue(e, Val(:rules), key, h)
-    if !(isnone(known))
-        return known
-    end
-    d = e.declarations[name]
+function rulevalue(e::ExportEnv, c::Value, rule::ComputationRule)::Value
+    d, levels = e.declarations[constname(e, c)], constlevels(e, c)
     ps, us = declparams(e, d), levellist(e, levels)
     if !(length(ps) == length(us))
         return NONE
     end
-    return putvalue!(e, Val(:rules), key, h, evaluate(e, rule.rhs, scope(e, d.paramsid, levels)))
+    return evaluate(e, rule.rhs, scope(e, d.paramsid, levels))
 end
 # The major premise in weak head normal form. A structure's major premise may have none, but its eta
 # expansion lets the rule fire without reducing it, so a bounded reduction that runs out is replaced by
@@ -293,15 +271,14 @@ function ctorwhenk(e::ExportEnv, r::RecInfo, m::Value)::Value
         return m
     end
     args = arguments(e, ty)
-    params = collect(view(args, 1:min(np, length(args))))
-    candidate = apply(e, mkconst(e, ctor, constlevels(e, head)), params)
+    candidate = apply(e, mkconst(e, ctor, constlevels(e, head)), firsts(args, Int(np)))
     return @defeq(e, ty, valuetype(e, candidate)) ? candidate : m
 end
 
 function whnf(e::ExportEnv, v::Value)::Value
     k = kind(e, v)
     if !(k in (KAPP, KCONST, KPROJ))
-        return k == KDELAYED ? whnf(e, @force(e, v)) : v
+        return v
     end
     known = getwhnf(e, v)
     if !(isnone(known))
@@ -331,7 +308,7 @@ function stepmemo(e::ExportEnv, t::Value)::Value
 end
 # Core-reduce `t`, leaving it on the stack for the caller to settle.
 function whnfcorestacked(e::ExportEnv, t::Value)::Value
-    pushstack!(e, Val(:stack), t)
+    push!(e.stack, t)
     return whnfcore(e, t)
 end
 # With `stopsucc`, a head `Nat.succ p` is returned as is, so that `reducesucc` can
@@ -358,12 +335,7 @@ end
 # Weak head normal form that stops at a successor application and leaves the
 # aliases it visited on `e.stack` for the caller to settle.
 function whnfsucc(e::ExportEnv, v::Value)::Value
-    k = kind(e, v)
-    while k == KDELAYED
-        v = @force(e, v)
-        k = kind(e, v)
-    end
-    if !(k in (KAPP, KCONST, KPROJ))
+    if !(kind(e, v) in (KAPP, KCONST, KPROJ))
         return v
     end
     known = getwhnf(e, v)
@@ -393,18 +365,29 @@ function deltaheight(e::ExportEnv, v::Value)::Int
     end
     code = ordinal(getcore(e, head))
     if code != 0
-        return code == -1 ? typemax(Int) : Int(code - Int32(2))
+        return code == -1 ? typemax(Int) : code == -2 ? -1 : Int(code - Int32(2))
     end
-    d = get(e.declarations, constname(e, head), nothing)
+    name = constname(e, head)
+    d = get(e.declarations, name, nothing)
     if isnothing(d)
         return -1
     end
     height = (d.body == 0 || length(declparams(e, d)) != length(levellist(e, constlevels(e, head)))) ? -1 : d.height
     if !e.nomemo && (height <= typemax(Int32) || height == typemax(Int))
-        code = height == typemax(Int) ? Int32(-1) : (height % Int32) + Int32(2)
-        setcore!(e, head, Value(code))
+        setcore!(e, head, Value(heightcode(e, d, name, height)))
     end
     return height
+end
+# Code stored for a non-unfoldable constant: -2 when its application cannot
+# core-reduce (not a recursor, quotient rule or mismatch), else the -1 height.
+@inline function heightcode(e::ExportEnv, d::Declaration, name::Int32, height::Int)::Int32
+    if height == typemax(Int)
+        return Int32(-1)
+    elseif height >= 0
+        return (height % Int32) + Int32(2)
+    end
+    core = d.body == 0 && (name == e.quotlift || name == e.quotind || haskey(e.recursors, name))
+    return core ? Int32(1) : Int32(-2)
 end
 function unfold(e::ExportEnv, v::Value)::Value
     if !(isapp(e, v) || isconst(e, v))

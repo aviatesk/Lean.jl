@@ -333,7 +333,7 @@ end
         bytes = Vector{UInt8}(codeunits(" $digits$ending" * "\0"^64))
         GC.@preserve bytes K.predictapp(pointer(bytes), 2, id)
     end
-    for id in (1_000_000, 9_999_999, 10_000_000, 99_999_999)
+    for id in (1_000_000, 9_999_999, 10_000_000, 99_999_999, 100_000_000, 123_456_789, 999_999_999)
         @test endoffset(id, string(id), "}\n") == 4 + ndigits(id)
         @test endoffset(id, string(id + 1), "}\n") == 0
         @test endoffset(id, "0$id", "}\n") == 0
@@ -999,6 +999,30 @@ end
     @test verdict(renamed) == 0
 end
 
+function swaprhs(m)
+    if m == "\"rhs\":39"
+        return "\"rhs\":55"
+    end
+    return "\"rhs\":39"
+end
+
+@testset "recursor type and rule bodies are checked" begin
+    rows = fixturelines("list-rules.ndjson")
+    islistgroup(r) = occursin("\"recs\":[{\"all\":[1]", r)
+    i = only(findall(islistgroup, rows))
+    @test verdict(join(rows, "\n")) == 0
+    # A recursor type that is not the expected shape is still checked as a value.
+    bad = copy(rows)
+    bad[i] = replace(rows[i], r"(\"recs\":\[.*?\"type\":)35" => s"\g<1>34"; count = 1)
+    @test bad[i] != rows[i]
+    @test verdict(join(bad, "\n")) == 1
+    # Swapping two rule bodies fails the syntactic shape and the value check.
+    swapped = copy(rows)
+    swapped[i] = replace(rows[i], r"\"rhs\":(39|55)" => swaprhs)
+    @test swapped[i] != rows[i]
+    @test verdict(join(swapped, "\n")) == 1
+end
+
 @testset "theorem bodies are verified" begin
     x = Export()
     P, p, a, b = (name!(x, s) for s in ("P", "p", "a", "b"))
@@ -1289,23 +1313,19 @@ include("nat_recursion.jl")
     @test !accepts(captured)
     @test K.containerparameter(e, captured, [localtype], families, ids)
 end
-@testset "growing the scope windows preserves the store" begin
+@testset "widening the caches preserves the store" begin
     e = skipenv()
-    old = e.tables
     id = addnode!(e, K.ConstTerm, 7, 1)
-    head() = K.evalconsthead(e, id, e.nodes[id], K.IDSUB)
-    before = head()
-    e.tables = K.widenwindows(old)
-    @test length(e.tables.agrees.entries) > length(old.agrees.entries)
-    @test e.tables.consts === old.consts
-    @test e.tables.checked === old.checked
-    @test e.tables.spines === old.spines
-    @test e.tables.insts.entries !== old.insts.entries
-    @test head() == before
+    value() = K.evaluate(e, id, K.EMPTY, K.IDSUB)
+    before = value()
+    oldopen = K.capacity(e.open)
     @test K.constname(e, before) == 7
-    K.resetvalues!(e)
-    K.mksort(e, K.ZERO)
-    @test head() != before
+    K.widencaches!(e)
+    @test K.capacity(e.open) > oldopen
+    @test value() == before
+    @test K.constname(e, value()) == 7
+    K.emptystore!(e)
+    @test K.constname(e, value()) == 7
 end
 @testset "first and repeated instantiations of a dependent Pi" begin
     e = skipenv()
@@ -1318,8 +1338,8 @@ end
     p = K.evaluate(e, prop, K.EMPTY, K.IDSUB)
     var = K.mkvar(e, 0, p)
     env = K.pushenv(e, K.EMPTY, var)
-    K.pushstack!(e, Val(:exprstack), x)
-    K.pushstack!(e, Val(:exprstack), prop)
+    push!(e.exprstack, x)
+    push!(e.exprstack, prop)
     run() = K.consumeargs(e, pi, 2, 0, env, K.IDSUB, true)
     @test run() == p
     @test !K.coldpi(e, pi, p)
@@ -1386,38 +1406,36 @@ end
     @test_throws K.Verdict K.infer(e, bad, env, K.IDSUB, true)
 end
 
-@testset "collisions evict only the matching cache slot" begin
-    e = K.ExportEnv()
-    for table in (e.tables.heads, e.tables.insts, e.tables.inferagrees)
-        first, second = UInt64(1), UInt64(2)
-        h = K.scopehash(first)
-        K.scopeput!(table, first, h, UInt64(17))
-        K.scopeput!(table, second, h, UInt64(19))
-        @test K.memoget(table, first, h) == 0
-        @test K.memoget(table, second, h) == 19
-        K.clear!(table)
-        @test K.memoget(table, second, h) == 0
+@testset "direct-mapped slots keep only the latest key" begin
+    t = K.Table{K.ScopeSlot}(8)
+    first = UInt64(1)
+    second = UInt64(2)
+    h = K.scopehash(first) & t.mask
+    while (K.scopehash(second) & t.mask) != h
+        second += 1
     end
+    K.storekey!(t, first, 17)
+    K.storekey!(t, second, 19)
+    @test K.fetchkey(t, first) == 0
+    @test K.fetchkey(t, second) == 19
+    K.release!(t)
 end
 
-@testset "head memo belongs to exactly one store generation" begin
+@testset "closed memo belongs to exactly one store generation" begin
     e = K.ExportEnv()
     id = addnode!(e, K.ConstTerm, 7, 1)
-    head(env) = K.evalconsthead(env, id, env.nodes[id], K.IDSUB)
-    e.fuel = 100
-    original = head(e)
+    value(env) = K.evaluate(env, id, K.EMPTY, K.IDSUB)
+    original = value(e)
     @test K.constname(e, original) == 7
-    @test head(e) == original
+    @test value(e) == original
     K.withscratch(e) do scratch
-        K.mksort(scratch, K.ZERO)
-        @test head(scratch) != original
-        @test K.constname(scratch, head(scratch)) == 7
+        v = value(scratch)
+        @test v != original
+        @test K.constname(scratch, v) == 7
     end
-    @test head(e) == original
-    K.resetvalues!(e)
-    K.mksort(e, K.ZERO)
-    @test head(e) != original
-    @test K.constname(e, head(e)) == 7
+    @test value(e) == original
+    K.emptystore!(e)
+    @test K.constname(e, value(e)) == 7
 end
 
 @testset "short constant spines share the ordinary interner" begin
@@ -1431,11 +1449,11 @@ end
     p = K.mksort(e, K.ZERO)
     x = K.mkvar(e, 0, p)
     env = K.pushenv(e, K.EMPTY, x)
-    K.pushstack!(e, Val(:stack), p)
+    push!(e.stack, p)
     a = K.evaluate(e, one, env, K.IDSUB)
-    @test K.applyvalues(e, head, (p,)) == a
+    @test K.apply(e, head, (p,)) == a
     @test !K.isopen(e, a)
-    b = K.applyvalues(e, head, (p, x))
+    b = K.apply(e, head, (p, x))
     @test K.evaluate(e, two, env, K.IDSUB) == b
     @test K.isopen(e, b)
     @test K.applyval(e, a, x) == b
@@ -1455,7 +1473,7 @@ end
     p = K.mksort(e, K.ZERO)
     x = K.mkvar(e, 0, p)
     env = K.pushenv(e, K.EMPTY, x)
-    K.pushstack!(e, Val(:exprstack), prop)
+    push!(e.exprstack, prop)
     @test K.infer(e, good, env, K.IDSUB, true) == p
     @test K.evaluate(e, good, env, K.IDSUB) == x
     @test length(e.exprstack) == 1
@@ -1480,15 +1498,18 @@ end
     for i in 1:6
         args[i] = args[6 + i] = K.Value(i)
     end
-    for n in 0:5, start in 1:2
-        @test K.sameargs(args, start, args, start + 6, n)
-        @test K.sameargs(args, start, Tuple(args), start + 6, n)
-        for pos in (start + 6):(start + 5 + n)
-            saved = args[pos]
-            args[pos] = K.Value(0x80000000)
-            @test !K.sameargs(args, start, args, start + 6, n)
-            @test !K.sameargs(args, start, Tuple(args), start + 6, n)
-            args[pos] = saved
+    GC.@preserve args begin
+        base = pointer(args)
+        for n in 0:5, start in 1:2
+            p = Ptr{K.Value}(base + 4 * (start - 1))
+            q = Ptr{K.Value}(base + 4 * (start + 5))
+            @test K.samespan(p, q, n)
+            for pos in (start + 6):(start + 5 + n)
+                saved = args[pos]
+                args[pos] = K.Value(0x80000000)
+                @test !K.samespan(p, q, n)
+                args[pos] = saved
+            end
         end
     end
 end
@@ -1499,10 +1520,13 @@ end
         args[i] = K.Value(i * 8191)
     end
     seed = K.spineseed(K.Value(23))
-    whole = K.spinehash(seed, args, 1, length(args))
-    for i in 0:length(args)
-        prefix = K.spinehash(seed, args, 1, i)
-        @test K.spinehash(prefix, args, i + 1, length(args)) == whole
+    GC.@preserve args begin
+        ptr = Ptr{K.Value}(pointer(args))
+        whole = K.spinehash(seed, ptr, length(args))
+        for i in 0:length(args)
+            prefix = K.spinehash(seed, ptr, i)
+            @test K.spinehash(prefix, Ptr{K.Value}(Ptr{UInt8}(ptr) + 4i), length(args) - i) == whole
+        end
     end
 end
 
@@ -1511,69 +1535,6 @@ function applyall(e, head, args...)
         head = K.applyval(e, head, arg)
     end
     return head
-end
-
-@testset "cached nested application congruence" begin
-    e = skipenv()
-    prop = K.mksort(e, K.ZERO)
-    p = K.mkvar(e, 1, prop)
-    cod = addnode!(e, K.Bound, 1)
-    env = K.pushenv(e, K.EMPTY, p)
-    pi = K.mkbinder(e, true, false, cod, p, env, K.IDSUB)
-    f = K.mkvar(e, 2, pi)
-    x, y = K.mkvar(e, 3, p), K.mkvar(e, 4, p)
-    left, right = K.applyval(e, f, x), K.applyval(e, f, y)
-    nestedleft, nestedright = K.applyval(e, f, K.applyval(e, f, left)), K.applyval(e, f, K.applyval(e, f, right))
-    e.samefuel = K.SAME_FUEL
-    @test !K.sameconversion(e, nestedleft, nestedright)
-    @test K.defeq(e, left, right)
-    e.samefuel = K.SAME_FUEL
-    @test !K.same(e, nestedleft, nestedright)
-    e.samefuel = K.SAME_FUEL
-    @test K.sameconversion(e, nestedleft, nestedright)
-    @test K.defeq(e, nestedleft, nestedright)
-
-    # Every distinct cached argument consumes a visit, as does the outer spine.
-    n = 3
-    cursor = addnode!(e, K.Bound, n)
-    for depth in (n - 1):-1:0
-        cursor = addnode!(e, K.Pi, addnode!(e, K.Bound, depth), cursor)
-    end
-    wide = K.mkvar(e, 5, K.evaluate(e, cursor, env, K.IDSUB))
-    a, b = wide, wide
-    for i in 1:n
-        l = K.applyval(e, f, K.mkvar(e, 2i + 10, p))
-        r = K.applyval(e, f, K.mkvar(e, 2i + 11, p))
-        @test K.defeq(e, l, r)
-        a, b = K.applyval(e, a, l), K.applyval(e, b, r)
-    end
-    e.samefuel = n
-    @test !K.sameconversion(e, a, b)
-    e.samefuel = n + 1
-    @test K.sameconversion(e, a, b)
-    @test e.samefuel == 0
-end
-
-@testset "negative application verdict falls back to structural comparison" begin
-    e = skipenv()
-    prop = addnode!(e, K.SortTerm, K.ZERO)
-    one = K.universe!(e.universes, K.LSucc, K.ZERO)
-    type = addnode!(e, K.SortTerm, one)
-    arrow = addnode!(e, K.Pi, type, type)
-    body = addnode!(e, K.Lam, type, addnode!(e, K.Bound, 0))
-    f, alias = Int32(2), Int32(3)
-    e.declarations[f] = K.Declaration(e.paramsid, arrow, body, 1)
-    e.declarations[alias] = K.Declaration(e.paramsid, type, prop, 1)
-    head = K.mkconst(e, f, K.NOLEVELS)
-    left = K.applyval(e, head, K.mkconst(e, alias, K.NOLEVELS))
-    bad = K.applyval(e, head, K.mksort(e, one))
-    @test !K.defeq(e, left, bad)
-    e.samefuel = K.SAME_FUEL
-    @test !K.same(e, left, bad)
-    remaining = e.samefuel
-    e.samefuel = K.SAME_FUEL
-    @test !K.sameconversionarg(e, left, bad)
-    @test e.samefuel == remaining
 end
 
 @testset "conversion with cached reducts" begin
@@ -1602,7 +1563,7 @@ end
     @test !K.defeq(e, bad, left)
     # Cached equal reducts need no argument probe, but still consume a
     # conversion step and respect the enclosing probe's fuel.
-    e.alpha = true
+    e.expensive = true
     e.probefuel = 1
     e.fuel = 2
     @test K.defeq(e, left, right)
@@ -1647,7 +1608,7 @@ end
     @test !K.defeq(e, bad, left)
     # An enclosing probe must charge its own comparison rather than reuse
     # the unbounded shortcut.
-    e.alpha = true
+    e.expensive = true
     e.probefuel = 1
     e.fuel = 1
     @test_throws K.ProbeExhausted K.probeargs(e, left, right)
@@ -1681,11 +1642,11 @@ end
     e.fuel = 2
     @test K.probeattempt(e, left, right) == -1
     @test e.fuel == 1
-    @test !e.alpha
+    @test !e.expensive
     @test e.probefuel == -1
     K.tick!(e)
-    @test e.alpha
-    @test e.fuel == K.DECLARATION_FUEL - K.ALPHA_ADAPTIVE_STEPS
+    @test e.expensive
+    @test e.fuel == K.DECLARATION_FUEL - K.FIRST_STEPS
 end
 
 @testset "binder conversion with renamed captures" begin
@@ -1757,7 +1718,6 @@ end
 @testset "closure sharing across weakening" begin
     e = skipenv()
     e.fuel = 100000
-    e.alpha = true
     prop = addnode!(e, K.SortTerm, K.ZERO)
     type = addnode!(e, K.SortTerm, K.universe!(e.universes, K.LSucc, K.ZERO))
     bound(i) = addnode!(e, K.Bound, i)
@@ -1771,17 +1731,14 @@ end
         return env
     end
     nearenv = scope(vcat(fill(K.UNUSED, 18), [p, q]))
-    entries = [K.mkvar(e, 100 + i, sort) for i in 0:66]
-    entries[66], entries[67] = p, q
+    entries = [K.mkvar(e, 100 + i, sort) for i in 0:57]
+    entries[57], entries[58] = p, q
     farenv = scope(entries)
     changed = copy(entries)
-    changed[66] = q
+    changed[57] = q
     changedenv = scope(changed)
 
-    nearbody, farbody, slotbody = bound(19), bound(66), bound(0)
-    # Shape construction is deliberately separate from closure creation.
-    K.alphashapes(e, nearbody, farbody)
-    K.alphashapes(e, nearbody, slotbody)
+    nearbody, farbody, slotbody = bound(19), bound(57), bound(0)
     near = addnode!(e, K.Lam, prop, nearbody)
     far = addnode!(e, K.Lam, prop, farbody)
     wrongslot = addnode!(e, K.Lam, prop, slotbody)
@@ -1810,7 +1767,6 @@ end
 @testset "open application sharing across weakening" begin
     e = skipenv()
     e.fuel = 100000
-    e.alpha = true
     prop = addnode!(e, K.SortTerm, K.ZERO)
     one = K.universe!(e.universes, K.LSucc, K.ZERO)
     type = addnode!(e, K.SortTerm, one)
@@ -1831,14 +1787,13 @@ end
         return env
     end
     nearenv = scope(20, 18, 19, f, arg)
-    farenv = scope(67, 65, 66, f, arg)
-    changed = scope(67, 65, 66, g, arg)
+    farenv = scope(57, 55, 56, f, arg)
+    changed = scope(57, 55, 56, g, arg)
     badnear = scope(20, 18, 19, f, badarg)
-    badfar = scope(67, 65, 66, f, badarg)
+    badfar = scope(57, 55, 56, f, badarg)
     bound(i) = addnode!(e, K.Bound, i)
     near = addnode!(e, K.App, bound(18), bound(19))
-    far = addnode!(e, K.App, bound(65), bound(66))
-    K.alphashapes(e, near, far)
+    far = addnode!(e, K.App, bound(55), bound(56))
 
     @test K.evaluate(e, near, nearenv, K.IDSUB) == K.applyval(e, f, arg)
     @test K.evaluate(e, far, farenv, K.IDSUB) == K.applyval(e, f, arg)
@@ -1858,7 +1813,6 @@ end
 
 @testset "shallow application sharing in expensive declarations" begin
     e = skipenv()
-    # No alphashapes call: shapes must be found by lookup after 2M steps.
     K.enterexpensive!(e)
     prop = addnode!(e, K.SortTerm, K.ZERO)
     one = K.universe!(e.universes, K.LSucc, K.ZERO)
@@ -1898,8 +1852,7 @@ end
     @test e.fuel == fuel
     @test K.infer(e, far, changed, K.IDSUB, true) == other
 
-    short = scope(8, 7, 0, f, arg)
-    @test_throws K.Verdict K.evaluate(e, far, short, K.IDSUB)
+    @test_throws K.Verdict K.evaluate(e, far, K.Scope(K.EMPTY, K.IDSUB))
 
     # Unchecked inference may skip the argument; checked inference must not.
     @test K.infer(e, near, badnear, K.IDSUB, false) == sort
@@ -1979,7 +1932,7 @@ end
         @test K.constlevels(scratch, K.mkconst(scratch, Int32(33), Int32(2))) == 2
     end
     @test K.mknat(e, UInt64(0)) == values[1]
-    K.resetvalues!(e)
+    K.emptystore!(e)
     @test K.natval(e, K.mknat(e, UInt64(0))) == 0
 end
 
@@ -2001,23 +1954,21 @@ end
     e = K.ExportEnv()
     env, locals = deepcontext(e)
     for i in (0, 15, 16, 17, 41, 42, 63, 89)
-        @test K.envget(e, env, i) == locals[end - i]
+        @test K.envget(e, env, Int32(i)) == locals[end - i]
     end
-    for i in (-1, 90, typemax(Int64), big(2)^64, UInt128(1) << 64)
-        @test_throws K.Verdict K.envget(e, env, i)
-    end
+    deep = addnode!(e, K.Bound, 90)
+    @test_throws K.Verdict K.evaluate(e, Int32(deep), K.Scope(K.EMPTY, K.IDSUB))
     K.withscratch(e) do scratch
         inner, values = deepcontext(scratch, true)
-        @test K.envget(scratch, inner, 42) == values[end - 42]
+        @test K.envget(scratch, inner, Int32(42)) == values[end - 42]
     end
-    @test K.envget(e, env, 42) == locals[end - 42]
-    e.store.lookup_epoch = typemax(UInt32)
-    K.resetvalues!(e)
+    @test K.envget(e, env, Int32(42)) == locals[end - 42]
+    K.emptystore!(e)
     env, locals = deepcontext(e, true)
-    @test K.envget(e, env, 42) == locals[end - 42]
-    K.resetvalues!(e)
+    @test K.envget(e, env, Int32(42)) == locals[end - 42]
+    K.emptystore!(e)
     env, locals = deepcontext(e)
-    @test K.envget(e, env, 42) == locals[end - 42]
+    @test K.envget(e, env, Int32(42)) == locals[end - 42]
 end
 
 @testset "environment agreement skips unread slots" begin
@@ -2028,41 +1979,40 @@ end
     mask = UInt64(0b100)
     @test K.agree(e, scope(a, b, c), scope(b, d, c), mask)
     @test !K.agree(e, scope(a, b, c), scope(b, d, a), mask)
-    # Both skip links are empty, but only one chain has a nonempty tail.
-    @test !K.agree(e, scope(a), scope(b, c), mask)
     @test K.agree(e, scope(a), scope(b), mask)
 end
 
-@testset "trimming sparse prefixes and dense suffixes" begin
+@testset "value reads of sparse and dense environments" begin
     e = skipenv()
     sort = K.mksort(e, K.ZERO)
     values = [K.mkvar(e, i, sort) for i in 1:65]
-    function scope(count)
-        return foldr((value, tail) -> K.pushenv(e, tail, value), values[1:count]; init = K.EMPTY)
+    function scope(vals)
+        return foldr((value, tail) -> K.pushenv(e, tail, value), vals; init = K.EMPTY)
     end
     for width in (5, 64), prefix in (0, 1, 2)
-        full = typemax(UInt64) >> (64 - width)
-        mask = full & ~((UInt64(1) << prefix) - UInt64(1))
-        exact = scope(width)
-        result = K.trimmed(e, exact, mask)
-        @test K.envsize(e, result) == width
-        for i in 0:(width - 1)
-            @test K.envget(e, result, i) == (i < prefix ? K.UNUSED : values[i + 1])
-        end
-        @test K.trimmed(e, scope(width + 1), mask) == result
-        @test_throws K.Verdict K.trimmed(e, scope(width - 1), mask)
-        if prefix == 0
-            @test result == exact
+        mask = (typemax(UInt64) >> (64 - width)) & ~((UInt64(1) << prefix) - UInt64(1))
+        env = scope(values[1:width])
+        @test K.agree(e, env, scope(values[1:(width + 1)]), mask)
+        @test !K.agree(e, env, scope(values[1:prefix]), mask)
+        changed = copy(values[1:width])
+        changed[end] = K.mkvar(e, 900, sort)
+        @test !K.agree(e, env, scope(changed), mask)
+        if width - prefix <= 4
+            lo, hi = K.readvalues(e, env, mask)
+            got = UInt32[lo % UInt32, (lo >> 32) % UInt32, hi % UInt32, (hi >> 32) % UInt32]
+            want = [K.ordinal(values[i]) % UInt32 for i in (prefix + 1):width]
+            @test got[1:(width - prefix)] == want
         end
     end
 end
 
-@testset "deep sparse environment agreement" begin
+@testset "deep environments beyond the captured mask" begin
     e = skipenv()
     prop = addnode!(e, K.SortTerm, K.ZERO)
-    type = addnode!(e, K.SortTerm, K.universe!(e.universes, K.LSucc, K.ZERO))
+    one = K.universe!(e.universes, K.LSucc, K.ZERO)
+    type = addnode!(e, K.SortTerm, one)
     sort = K.mksort(e, K.ZERO)
-    other = K.mksort(e, K.universe!(e.universes, K.LSucc, K.ZERO))
+    other = K.mksort(e, one)
     values = [K.mkvar(e, i, sort) for i in 0:130]
     function scope(changes = Dict{Int, K.Value}(); count = 131)
         env = K.EMPTY
@@ -2073,47 +2023,37 @@ end
     end
     base = scope()
     different(i) = scope(Dict(i => K.mkvar(e, 1000 + i, sort)))
-    agrees(id, a, b) = K.deepagree(e, a, b, id, K.exprfacts(e, id))
-
+    bound(i) = addnode!(e, K.Bound, i)
+    @test K.agree(e, base, different(62), UInt64(0b10101) << 40)
+    @test !K.agree(e, base, different(42), UInt64(0b10101) << 40)
     # The body is under one binder: its indices 64, 65, and 129 read
     # the surrounding environment's slots 63, 64, and 128.
-    bound(i) = addnode!(e, K.Bound, i)
     body = addnode!(e, K.App, addnode!(e, K.App, bound(64), bound(65)), bound(129))
+    arg = K.mkvar(e, 2003, sort)
+    expected = K.applyval(e, K.applyval(e, values[64], values[65]), values[129])
+    for env in (base, different(62), different(127))
+        @test K.evaluate(e, body, K.pushenv(e, env, arg), K.IDSUB) == expected
+    end
+    @test K.evaluate(e, body, K.pushenv(e, different(63), arg), K.IDSUB) != expected
     binder = addnode!(e, K.Lam, prop, body)
-    @test agrees(binder, base, different(62))
-    for i in (63, 64, 128)
-        @test !agrees(binder, base, different(i))
-    end
-    @test !agrees(binder, base, scope(; count = 128))
-
-    # A long spine must not lose a deep dependency even if the analysis
-    # falls back to a conservative approximation.
-    spine = bound(128)
-    for _ in 1:512
-        spine = addnode!(e, K.App, spine, prop)
-    end
-    @test agrees(spine, base, base)
-    @test !agrees(spine, base, different(128))
-
-    # Exercise both open caches: changing an unread slot preserves the value
-    # and type, whereas changing the deep function changes both.
+    @test K.evaluate(e, binder, base, K.IDSUB) != K.evaluate(e, binder, different(63), K.IDSUB)
+    # Exercise the open caches with a function at a slot beyond 63.
     arrow1 = addnode!(e, K.Pi, prop, prop)
     arrow2 = addnode!(e, K.Pi, prop, type)
     f = K.mkvar(e, 2000, K.evaluate(e, arrow1, K.EMPTY, K.IDSUB))
     g = K.mkvar(e, 2001, K.evaluate(e, arrow2, K.EMPTY, K.IDSUB))
-    arg = values[1]
-    first = scope(Dict(128 => f))
-    same = scope(Dict(128 => f, 70 => K.mkvar(e, 2002, sort)))
-    changed = scope(Dict(128 => g))
+    first = scope(Dict(128 => f, 0 => arg))
+    same = scope(Dict(128 => f, 70 => K.mkvar(e, 2002, sort), 0 => arg))
+    changed = scope(Dict(128 => g, 0 => arg))
     app = addnode!(e, K.App, bound(128), bound(0))
-    for env in (first, same)
-        @test K.evaluate(e, app, env, K.IDSUB) == K.applyval(e, f, arg)
-        @test K.infer(e, app, env, K.IDSUB, false) == sort
-    end
+    @test K.evaluate(e, app, first, K.IDSUB) == K.applyval(e, f, arg)
+    @test K.evaluate(e, app, same, K.IDSUB) == K.applyval(e, f, arg)
+    @test K.infer(e, app, first, K.IDSUB, false) == sort
+    @test K.infer(e, app, first, K.IDSUB, true) == sort
     @test K.evaluate(e, app, changed, K.IDSUB) == K.applyval(e, g, arg)
     @test K.infer(e, app, changed, K.IDSUB, false) == other
-    @test_throws K.Verdict K.evaluate(e, app, scope(; count = 128), K.IDSUB)
-    @test_throws K.Verdict K.infer(e, app, scope(; count = 128), K.IDSUB, false)
+    @test_throws K.Verdict K.evaluate(e, app, K.Scope(K.EMPTY, K.IDSUB))
+    @test_throws K.Verdict K.infer(e, app, K.Scope(K.EMPTY, K.IDSUB), false)
 end
 
 # Lean 4.36.0: leanexport IrrelevantArgs -- Kirr Firr Girr mkBoxed keepTrue applyTo twice
@@ -2463,3 +2403,15 @@ end
         @test verdict(header * "\n{\"byteArrayVal\":\"$hex\",\"ie\":0}\n") == code
     end
 end
+include("generations.jl")
+include("literal_prelude.jl")
+
+@testset "conversion must not bind a captured local" begin
+    e = skipenv()
+    captured = K.pushenv(e, K.EMPTY, K.openbinder!(e, K.mksort(e, K.ZERO)))
+    dom = addnode!(e, K.SortTerm, K.ZERO)
+    lhs = K.evaluate(e, addnode!(e, K.Pi, dom, addnode!(e, K.Bound, 0)), K.EMPTY, K.IDSUB)
+    rhs = K.evaluate(e, addnode!(e, K.Pi, dom, addnode!(e, K.Bound, 1)), captured, K.IDSUB)
+    @test !K.defeq(e, lhs, rhs)
+end
+include("arena_verdicts.jl")

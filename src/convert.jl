@@ -3,24 +3,24 @@
 
 # Steps a same-head argument probe may take before both sides unfold.
 const PROBE_BUDGET = 16384
-# Nodes a structural comparison may visit before it gives up.
-const SAME_FUEL = 512
+# A bounded probe counts its steps in `fuel`; this sentinel marks it without
+# presenting a positive probe credit to the evaluator.
+const PROBE_HIDDEN = -2
 
-orderedpair(a::Value, b::Value)::Key = ordinal(a) < ordinal(b) ? PairKey(a, b) : PairKey(b, a)
+orderedpair(a::Value, b::Value)::UInt64 = ordinal(a) < ordinal(b) ? PairKey(a, b) : PairKey(b, a)
 
-@noinline function defeqdistinct(e::ExportEnv, t::Value, s::Value)::Bool
+@inline function defeqdistinct(e::ExportEnv, t::Value, s::Value)::Bool
     key = orderedpair(t, s)
-    h = keyhash(key)
-    known = getflag(e, Val(:verdicts), key, h)
-    if known >= 0
-        return known == 1
-    end
+    known = fetchflag(e.verdicts, key)
+    return known >= 0 ? known == 1 : defeqmiss(e, t, s, key)
+end
+@noinline function defeqmiss(e::ExportEnv, t::Value, s::Value, key::UInt64)::Bool
     tick!(e)
-    e.samefuel = SAME_FUEL
-    r = sameconversion(e, t, s) || defeqcore(e, t, s)
+    q = quick(e, t, s)
+    r = q >= 0 ? q == 1 : defeqcore(e, t, s)
     keep = r || !islambda(e, t) && !islambda(e, s)
     if keep && !e.nomemo
-        putflag!(e, Val(:verdicts), key, h, r)
+        storeflag!(e.verdicts, key, r)
     end
     return r
 end
@@ -42,79 +42,6 @@ end
 @noinline sameliteral(e::ExportEnv, a::Value, b::Value) = literal(e, a) == literal(e, b)
 # Numerals of either representation with the same number.
 @noinline samenat(e::ExportEnv, a::Value, b::Value) = isnat(e, a) && isnat(e, b) && natval(e, a) == natval(e, b)
-
-# Conversion can reuse positive verdicts for nested application arguments;
-# structural-only callers continue to use `same`.
-function sameconversion(e::ExportEnv, a::Value, b::Value)::Bool
-    if e.samefuel <= 0
-        return false
-    end
-    ra, rb = rec(e, a), rec(e, b)
-    if ra.kind != KAPP || rb.kind != KAPP
-        return same(e, a, b)
-    end
-    e.samefuel -= 1
-    return @samespine(e, ra, rb, true)
-end
-# Bounded structural equality. False means unknown.
-function same(e::ExportEnv, a::Value, b::Value)::Bool
-    if a == b
-        return true
-    end
-    if e.samefuel <= 0
-        return false
-    end
-    e.samefuel -= 1
-    ra, rb = rec(e, a), rec(e, b)
-    k = ra.kind
-    if !(k == rb.kind)
-        return samenat(e, a, b)
-    end
-    return samekind(e, a, b, ra, rb, k)
-end
-function samekind(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
-    if k == KAPP
-        return @samespine(e, ra, rb, false)
-    end
-    if k == KCONST
-        return sameconst(e, ra, rb)
-    end
-    if k == KSORT
-        return samelevel(e, ra.a, rb.a)
-    end
-    if k in (KNAT, KBIGNAT)
-        return samenat(e, a, b)
-    end
-    return samelit(e, a, b, ra, rb, k)
-end
-function samelit(e::ExportEnv, a::Value, b::Value, ra::Rec, rb::Rec, k)::Bool
-    if k == KSTR
-        return sameliteral(e, a, b)
-    end
-    if k == KPROJ
-        return ra.a == rb.a && ra.b == rb.b && same(e, Value(ra.c), Value(rb.c))
-    end
-    if k == KBINDER
-        return @samebinder(e, ra, rb)
-    end
-    if k == KDELAYED
-        return ra.a == rb.a && ra.d == rb.d && sameenv(e, Env(ra.c), Env(rb.c))
-    end
-    return false
-end
-function sameenv(e::ExportEnv, a::Env, b::Env)::Bool
-    while a != b
-        if !(!isempty(a) && !isempty(b))
-            return false
-        end
-        ra, rb = envrec(e, a), envrec(e, b)
-        if !(ra.head == rb.head || same(e, ra.head, rb.head))
-            return false
-        end
-        a, b = ra.tail, rb.tail
-    end
-    return true
-end
 
 # Cached weak-head reductions are definitionally equal to their inputs, so a
 # match settles equality; missing or unequal cached forms remain inconclusive.
@@ -140,24 +67,67 @@ function cachedunary(e::ExportEnv, t::Value, s::Value)::Bool
     return x == y || cachedwhnfequal(e, x, y)
 end
 
-function defeqcore(e::ExportEnv, t::Value, s::Value)::Bool
+@inline function defeqquickcore(e::ExportEnv, t::Value, s::Value)::Bool
     q = quick(e, t, s)
-    if q >= 0
-        return q == 1
-    end
-    if cachedwhnfequal(e, t, s) || (e.projectionretry && e.probefuel > 1 && projectionfirst(e, t, s))
-        return true
-    end
-    if sameheadprobe(e, t, s)
-        return true
-    end
-    if !typeformer(e, t)
-        p = proofirrelevant(e, t, s)
-        if p >= 0
-            return p == 1
+    return q >= 0 ? q == 1 : defeqcore(e, t, s)
+end
+function defeqcore(e::ExportEnv, t::Value, s::Value)::Bool
+    rt, rs = rec(e, t), rec(e, s)
+    if rt.kind == KAPP && rs.kind == KAPP
+        m = appmatch(e, t, s, rt, rs)
+        if m >= 0
+            return m == 1
+        end
+        if cachedwhnfequal(e, t, s) || (e.projectionretry && e.probefuel > 1 && projectionfirst(e, t, s))
+            return true
+        end
+        if m == -1 && probeargs(e, t, s)
+            return true
         end
     end
-    return defeqreduced(e, t, s)
+    p = typeformer(e, t) ? -1 : proofirrelevant(e, t, s)
+    return p >= 0 ? p == 1 : defeqreduced(e, t, s)
+end
+binaryapp(e::ExportEnv, v::Value, head::Value)::Bool =
+    isapp(e, v) && nargs(e, v) == 2 && apphead(e, v) == head
+
+# Compare long left-associated applications from their shared base outwards.
+# Each right argument then gets its own conversion check. Failure only means
+# the caller must fall back to probing or unfolding the original terms.
+function foldcongruent(e::ExportEnv, t::Value, s::Value)::Bool
+    head = apphead(e, t)
+    pairs = Tuple{Value, Value}[]
+    while t != s
+        if !(binaryapp(e, t, head) && binaryapp(e, s, head))
+            return false
+        end
+        tick!(e)
+        push!(pairs, (argument(e, t, 2), argument(e, s, 2)))
+        t, s = argument(e, t, 1), argument(e, s, 1)
+    end
+    for (a, b) in Iterators.reverse(pairs)
+        if !(@defeq(e, a, b))
+            return false
+        end
+    end
+    return true
+end
+# Classify a pair of applications with equal argument counts: 1 equal, 0
+# unequal inductive family applications that cannot reduce, -1 a same-head
+# unfoldable pair that argument congruence may settle, -2 unknown.
+function appmatch(e::ExportEnv, t::Value, s::Value, rt::Rec, rs::Rec)::Int
+    if rt.count != rs.count
+        return -2
+    end
+    hr, hs = rec(e, Value(rt.a)), rec(e, Value(rs.a))
+    if !(hr.kind == KCONST && hs.kind == KCONST && hr.a == hs.a && samelevels(e, hr.b, hs.b))
+        return -2
+    end
+    if deltaheight(e, Value(rt.a)) >= 0
+        return -1
+    end
+    eq = @argseq(e, t, s)
+    return (eq || haskey(e.families, hr.a)) ? answer(eq) : -2
 end
 function defeqreduced(e::ExportEnv, t::Value, s::Value)::Bool
     tn, sn = whnfcore(e, t), whnfcore(e, s)
@@ -176,23 +146,23 @@ end
 # `lazydelta` passes forms already reduced by `whnfcore`.
 function defeqstuck(e::ExportEnv, t::Value, s::Value)::Bool
     rt, rs = rec(e, t), rec(e, s)
-    if rt.kind == KCONST && rs.kind == KCONST
-        if sameconst(e, rt, rs)
-            return true
-        end
-    elseif rt.kind == KPROJ && rs.kind == KPROJ
-        if rt.a == rs.a && rt.b == rs.b && @defeq(e, Value(rt.c), Value(rs.c))
-            return true
-        end
+    if rt.kind == KCONST && rs.kind == KCONST && sameconst(e, rt, rs)
+        return true
     end
-    if (@defeqapp(e, t, s) || eta(e, t, s) || eta(e, s, t) || etastruct(e, t, s) || etastruct(e, s, t))
+    if rt.kind == KPROJ && rs.kind == KPROJ && rt.a == rs.a && rt.b == rs.b && @defeq(e, Value(rt.c), Value(rs.c))
+        return true
+    end
+    if rt.kind == KAPP && rs.kind == KAPP && @defeqapp(e, t, s)
+        return true
+    end
+    if (rt.kind == KBINDER || rs.kind == KBINDER) && (eta(e, t, s) || eta(e, s, t))
+        return true
+    end
+    if (rt.kind == KAPP || rs.kind == KAPP) && (etastruct(e, t, s) || etastruct(e, s, t))
         return true
     end
     r = stringexpand(e, t, s)
-    if r >= 0
-        return r == 1
-    end
-    return (e.renovation && partialeta(e, t, s)) || unitlike(e, t, s)
+    return r >= 0 ? r == 1 : ((e.renovation && partialeta(e, t, s)) || unitlike(e, t, s))
 end
 # Answers of the partial tests below: -1 for unknown, else 0 or 1.
 answer(r::Bool)::Int = Int(r)
@@ -210,12 +180,6 @@ end
 function quick(e::ExportEnv, t::Value, s::Value)::Int
     if t == s
         return 1
-    end
-    if isdelayed(e, t)
-        return quick(e, @force(e, t), s)
-    end
-    if isdelayed(e, s)
-        return quick(e, t, @force(e, s))
     end
     return @quickrec(e, t, s)
 end
@@ -238,96 +202,41 @@ function defeqbinder(e::ExportEnv, t::Value, s::Value)::Bool
     return r
 end
 
-# A syntactic alpha match can avoid entering the bodies once their domains
-# have been checked. Failure is only inconclusive: the ordinary comparison
-# still handles definitionally equal, but differently shaped, bodies.
-function alignedbinderbodies(e::ExportEnv, a::Rec, b::Rec)::Bool
-    if (e.tables === e.scratch || e.nomemo)
-        return false
-    end
-    if !(alphaactive(e))
-        return false
-    end
-    if !(a.typed == b.typed && a.d == b.d)
-        return false
-    end
-    if !alignedsupport(e, a, b)
-        return false
-    end
-    return alignedshapes(e, a, b)
-end
-function alignedsupport(e::ExportEnv, a::Rec, b::Rec)::Bool
-    if a.a == b.a
-        return true
-    end
-    return max(nodesupport(@inbounds e.nodes[a.a]), nodesupport(@inbounds e.nodes[b.a])) > 16
-end
-function alignedshapes(e::ExportEnv, a::Rec, b::Rec)::Bool
-    p, q = alphashapes(e, a.a, b.a)
-    if isnothing(p)
-        return false
-    end
-    if isnothing(q)
-        return false
-    end
-    if !(p.shape == q.shape && length(p.slots) == length(q.slots))
-        return false
-    end
-    return alignedcaptures(e, Env(a.c), Env(b.c), p, q)
-end
-
-# Slot zero is the binder being compared, not a captured value.
-function alignedcaptures(e::ExportEnv, ea::Env, eb::Env, p::AlphaShape, q::AlphaShape)::Bool
-    na, nb = envsize(e, ea), envsize(e, eb)
-    work = 0
-    for (i, j) in zip(p.slots, q.slots)
-        work += Int(i) + Int(j)
-        if !(work <= 16384)
-            return false
-        end
-        if !alignedslot(e, ea, eb, na, nb, i, j)
-            return false
-        end
-    end
-    return true
-end
-function alignedslot(e::ExportEnv, ea::Env, eb::Env, na, nb, i, j)::Bool
-    if iszero(i) || iszero(j)
-        return i == j
-    end
-    if !(inenv(i - 1, na) && inenv(j - 1, nb))
-        return false
-    end
-    x, y = envget(e, ea, i - 1), envget(e, eb, j - 1)
-    return x == y || same(e, x, y)
-end
-
 function defeqbinders(e::ExportEnv, t::Value, s::Value)::Bool
-    while bothbinders(e, t, s)
+    while true
         rt, rs = rec(e, t), rec(e, s)
-        td, sd = @force(e, Value(rt.b)), @force(e, Value(rs.b))
-        if !(td == sd || @defeq(e, td, sd))
+        if !(rt.kind == KBINDER && rs.kind == KBINDER && rt.pi == rs.pi)
+            return @defeq(e, t, s)
+        end
+        td, sd = @binderdom(e, t), @binderdom(e, s)
+        if !(td == sd || defeqdistinct(e, td, sd))
             return false
         end
-        if samebinderbodies(e, rt, rs)
+        if bindersub(e, t) == bindersub(e, s) && samebinderbodies(e, rt, rs)
             return true
         end
-        x = binderfresh(e, rt, rs, sd)
-        e.depth += 1
+        x = openbodies!(e, t, s, sd)
         t, s = enter(e, t, x), enter(e, s, x)
     end
-    return @defeq(e, t, s)
+    return
 end
-bothbinders(e::ExportEnv, t::Value, s::Value)::Bool = isbinder(e, t) && isbinder(e, s) && rec(e, t).pi == rec(e, s).pi
+# Whether two binders of one domain have the same body in scopes that agree on what it captures.
 function samebinderbodies(e::ExportEnv, rt::Rec, rs::Rec)::Bool
-    if rt.a == rs.a && rt.typed == rs.typed && rt.d == rs.d && rt.c == rs.c
+    t, s = termnode(e, rt.a).b, termnode(e, rs.a).b
+    if rt.typed != rs.typed || firstcopy(e, t) != firstcopy(e, s)
+        return false
+    end
+    n = termnode(e, t)
+    if isclosed(n)
         return true
     end
-    return alignedbinderbodies(e, rt, rs)
+    a, b = nodemask(e, t), nodemask(e, s)
+    # Slot zero is the binder itself, not a captured value.
+    return exactmask(n) && isodd(a) == isodd(b) && samevalues(e, Env(rt.c), a >> 1, Env(rs.c), b >> 1)
 end
-function binderfresh(e::ExportEnv, rt::Rec, rs::Rec, sd::Value)::Value
-    reads = readszero(e.nodes[rt.a]) || readszero(e.nodes[rs.a])
-    return reads ? binderlocal(e, sd) : UNUSED
+# The local under which two binder bodies are compared, or a placeholder when neither reads it.
+function openbodies!(e::ExportEnv, t::Value, s::Value, dom::Value)::Value
+    return (readsarg(e, t) || readsarg(e, s)) ? openbinder!(e, dom) : UNUSED
 end
 
 # Whether the head's declared type shows `v` is a type, hence not a proof.
@@ -355,16 +264,13 @@ function nonproofhead(e::ExportEnv, name::Int32, count::Int)::Bool
         return false
     end
     key = nodeword(name, Int32(count))
-    h = scopehash(key)
-    if !iszero(memoget(e.typeformers, key, h))
+    if !iszero(memoget(e.typeformers, key))
         return true
     end
     if !declaresnonproof(e, d, count)
         return false
     end
-    if memoput!(e.typeformers, key, h, UInt64(1))
-        growfield!(e, Val(:typeformers))
-    end
+    memoput!(e.typeformers, key, UInt64(1))
     return true
 end
 function declaresnonproof(e::ExportEnv, d::Declaration, count::Int)::Bool
@@ -434,11 +340,10 @@ end
 function projectionprobe(e::ExportEnv, t::Value, s::Value)::Bool
     # Reserve the enclosing probe's remaining steps for its original
     # congruence comparison if projection reduction cannot settle the pair.
-    credit, alpha, itehead = e.probefuel, e.alpha, e.itehead
+    credit, itehead = e.probefuel, e.itehead
     stack, exprs = length(e.stack), length(e.exprstack)
     return @boundedprobe e min(e.fuel - 1, 512) min(credit - 1, 8) begin
-        e.alpha = projectionalpha(alpha, credit)
-        e.itehead = e.alpha ? e.ite[1] : Int32(0)
+        e.itehead = (e.expensive || credit <= SMALL_CREDIT) ? e.ite[1] : Int32(0)
         try
             projectioncompare(e, t, s)
         catch err
@@ -449,7 +354,7 @@ function projectionprobe(e::ExportEnv, t::Value, s::Value)::Bool
             truncate!(e.exprstack, exprs)
             false
         finally
-            e.alpha, e.itehead = alpha, itehead
+            e.itehead = itehead
         end
     end
 end
@@ -504,49 +409,28 @@ function sameheadconsts(e::ExportEnv, t::Value, s::Value)::Bool
     end
     return true
 end
-# Compare long left-associated applications from their shared base outwards.
-# Each right argument then gets its own conversion check. Failure only means
-# the caller must fall back to probing or unfolding the original terms.
-function foldcongruent(e, t, s)::Bool
-    head = apphead(e, t)
-    pairs = Tuple{Value, Value}[]
-    while t != s
-        if !(binaryapp(e, t, head) && binaryapp(e, s, head))
-            return false
-        end
-        tick!(e)
-        push!(pairs, (argument(e, t, 2), argument(e, s, 2)))
-        t, s = argument(e, t, 1), argument(e, s, 1)
-    end
-    for (a, b) in Iterators.reverse(pairs)
-        if !(@defeq(e, a, b))
-            return false
-        end
-    end
-    return true
-end
-binaryapp(e, v, head) = isapp(e, v) && nargs(e, v) == 2 && apphead(e, v) == head
-
 function probeargs(e::ExportEnv, t::Value, s::Value)::Bool
+    if e.probefuel >= 0 || e.probefuel == PROBE_HIDDEN
+        return @argseq(e, t, s)
+    end
     key = orderedpair(t, s)
-    h = keyhash(key)
-    # A previous inconclusive argument probe must not block the projection retry.
-    if !e.projectionretry && getflag(e, Val(:failures), key, h) >= 0
+    if !e.projectionretry && fetchflag(e.failures, key) >= 0
         return false
     end
-    if e.probefuel >= 0
-        return @argseq(e, t, s)
-    elseif cachedunary(e, t, s) || (e.samefuel <= 0 && foldcongruent(e, t, s))
+    if cachedunary(e, t, s)
         return true
     end
+    return probeargsmiss(e, t, s, key)
+end
+@inline function probeargsmiss(e::ExportEnv, t::Value, s::Value, key::UInt64)::Bool
     if e.fuel > 1 && probeskipped(e, constname(e, apphead(e, t))) && boundedunfoldcompare(e, t, s)
         return true
     end
     r = probe(e, t, s)
     if r == 0 && !e.nomemo
-        putflag!(e, Val(:failures), key, h, true)
+        storeflag!(e.failures, key, true)
     end
-    return r == 1
+    return r == 1 || (r < 0 && foldcongruent(e, t, s))
 end
 # A learned penalty changes the order, not whether congruence is attempted.
 # Bound unfolding so a skipped probe cannot consume the enclosing check's fuel.
@@ -568,7 +452,7 @@ end
 
 # Only an exhausted argument probe gets a second chance with projection-first.
 function probe(e::ExportEnv, t::Value, s::Value)::Int
-    r = probeattempt(e, t, s)
+    r = e.fuel <= 1 ? -1 : probeattemptbounded(e, t, s)
     if r >= 0 || e.fuel <= 1
         return r
     end
@@ -610,18 +494,25 @@ function probeattempt(e::ExportEnv, t::Value, s::Value)::Int
     return probeattemptbounded(e, t, s)
 end
 function probeattemptbounded(e::ExportEnv, t::Value, s::Value)::Int
+    outer, depth, credit = e.fuel, e.depth, e.probefuel
+    budget = min(outer - 1, PROBE_BUDGET)
+    e.fuel, e.probefuel = budget, PROBE_HIDDEN
+    r = probecompare(e, t, s)
+    e.fuel = outer - (budget - e.fuel)
+    e.probefuel, e.depth = credit, depth
+    return r
+end
+@noinline function probecompare(e::ExportEnv, t::Value, s::Value)::Int
     stack, exprs = length(e.stack), length(e.exprstack)
-    return @boundedprobe e min(e.fuel - 1, PROBE_BUDGET) e.fuel begin
-        try
-            answer(@argseq(e, t, s))
-        catch err
-            truncate!(e.stack, stack)
-            truncate!(e.exprstack, exprs)
-            if !(err isa ProbeExhausted)
-                rethrow()
-            end
-            -1
+    try
+        return answer(@argseq(e, t, s))
+    catch err
+        truncate!(e.stack, stack)
+        truncate!(e.exprstack, exprs)
+        if !(err isa ProbeExhausted)
+            rethrow()
         end
+        return -1
     end
 end
 # Only the first arguments can be skipped; the mask is stored shifted left beside a presence bit.
@@ -629,28 +520,28 @@ const IRRELEVANT_LIMIT = 63
 # Bit i-1 marks argument i of the application `t` as irrelevant to equality of applications
 # of its head constant: a proof, or an argument that the unfolded body never reads.
 function irrelevantargs(e::ExportEnv, t::Value)::UInt64
-    head = apphead(e, t)
+    r = rec(e, t)
+    return irrelevantargs(e, Value(r.a), r.count)
+end
+function irrelevantargs(e::ExportEnv, head::Value, count::Integer)::UInt64
     if !(isconst(e, head))
         return UInt64(0)
     end
-    name, count = constname(e, head), nargs(e, t)
+    name = constname(e, head)
     key = nodeword(name, Int32(count))
-    h = scopehash(key)
-    known = memoget(e.irrelevant, key, h)
+    known = memoget(e.irrelevant, key)
     if !(iszero(known))
         return known >> 1
     end
-    return rememberirrelevant!(e, name, count, key, h)
+    return rememberirrelevant!(e, name, Int(count), key)
 end
-function rememberirrelevant!(e::ExportEnv, name::Int32, count::Int, key::UInt64, h::UInt64)::UInt64
+function rememberirrelevant!(e::ExportEnv, name::Int32, count::Int, key::UInt64)::UInt64
     d = get(e.declarations, name, nothing)
     if isnothing(d)
         return UInt64(0)
     end
     mask = computeirrelevant(e, name, d, count)
-    if memoput!(e.irrelevant, key, h, mask << 1 | UInt64(1))
-        growfield!(e, Val(:irrelevant))
-    end
+    memoput!(e.irrelevant, key, mask << 1 | UInt64(1))
     return mask
 end
 function computeirrelevant(e::ExportEnv, name::Int32, d::Declaration, count::Int)::UInt64
@@ -733,8 +624,56 @@ function propdomain(e::ExportEnv, id::Int32, doms::Vector{Int32})::Bool
         n = e.nodes[n.a]
     end
     r = propresult(e, n, k, doms)
+    if !r && n.tag == ConstTerm
+        r = wrapperprop(e, id, n, k, doms)
+    end
     resize!(doms, mark)
     return r
+end
+# Whether a definition whose body is a lambda chain returning one of its
+# arguments, applied to enough arguments to return it, is thereby a
+# proposition; `optParam` and `autoParam` are the common cases.
+function wrapperprop(e::ExportEnv, id::Int32, n::Node, k::Int, doms::Vector{Int32})::Bool
+    h, m = wrapperargument(e, id, n, k)
+    return (h != 0 && propresult(e, e.nodes[h], m, doms))
+end
+function wrapperbody(e::ExportEnv, d::Declaration)::Tuple{Int32, Int}
+    body, lam = d.body, 0
+    b = e.nodes[body]
+    while b.tag == Lam
+        body, lam = b.b, lam + 1
+        b = e.nodes[body]
+    end
+    return (lam > 0 && b.tag == Bound && b.a < lam) ? (Int32(lam - Int(b.a)), lam) : (Int32(0), 0)
+end
+function argumentnode(e::ExportEnv, id::Int32, k::Int, target::Int32)::Int32
+    cur = id
+    for _ in (k - target):-1:1
+        cur = e.nodes[cur].a
+    end
+    return e.nodes[cur].b
+end
+function flattenarg(e::ExportEnv, arg::Int32)::Tuple{Int32, Int}
+    a = e.nodes[arg]
+    m = 0
+    while a.tag == App
+        m += 1
+        arg = a.a
+        a = e.nodes[arg]
+    end
+    return (arg, m)
+end
+function wrapperargument(e::ExportEnv, id::Int32, n::Node, k::Int)::Tuple{Int32, Int}
+    d = n.tag == ConstTerm ? get(e.declarations, n.a, nothing) : nothing
+    if isnothing(d) || d.body == 0
+        return (Int32(0), 0)
+    end
+    target, lam = wrapperbody(e, d)
+    if !(target != 0 && k >= lam)
+        return (Int32(0), 0)
+    end
+    arg, m = flattenarg(e, argumentnode(e, id, k, target))
+    return (arg, m + k - lam)
 end
 # Whether applying the head `n` to `k` arguments yields a sort that is zero.
 function propresult(e::ExportEnv, n::Node, k::Int, doms::Vector{Int32})::Bool
@@ -768,11 +707,11 @@ function natpred(e::ExportEnv, v::Value, r::Rec)::Value
         n = natval(e, v)
         return iszero(n) ? NONE : mknat(e, n - 1)
     end
-    if !(r.kind == KAPP && r.c == 1)
+    if !(r.kind == KAPP && r.count == 1)
         return NONE
     end
     head = rec(e, Value(r.a))
-    return (head.kind == KCONST && head.a == e.nat[3]) ? (@inbounds e.store.args[r.b + 1]) : NONE
+    return (head.kind == KCONST && head.a == e.nat[3]) ? argument(e, v, 1) : NONE
 end
 function iszeronat(e::ExportEnv, v::Value, r::Rec)
     return r.kind in (KNAT, KBIGNAT) ? iszero(natval(e, v)) : (r.kind == KCONST && r.a == e.nat[2] && e.nat[2] != 0)
@@ -832,6 +771,12 @@ function deltastep(e::ExportEnv, t::Value, s::Value, pt::Value, ps::Value, roots
     if ht < 0 && hs < 0
         return STUCK, t, s, pt, ps
     end
+    if ht < 0 && isnone(pt) && !naturalvalue(e, t)
+        return UNFOLDED, t, whnf(e, s), pt, ps
+    end
+    if hs < 0 && isnone(ps) && !naturalvalue(e, s)
+        return UNFOLDED, whnf(e, t), s, pt, ps
+    end
     return deltaadvance(e, t, s, pt, ps, ht, hs, roots)
 end
 function deltaadvance(
@@ -869,7 +814,37 @@ function unfoldpair(e::ExportEnv, t::Value, s::Value, roots::Tuple{Value, Value}
     code = (s == roots[1] || sameheadprobe(e, s, roots[1])) ? SETTLED_EQUAL : STUCK
     return code, t, s
 end
+# A numeral or a Nat constructor application.
+function naturalvalue(e::ExportEnv, v::Value)::Bool
+    if isnat(e, v)
+        return true
+    end
+    h = headval(e, v)
+    return isconst(e, h) && (constname(e, h) == e.nat[2] || constname(e, h) == e.nat[3])
+end
+# Whether a side can take part in the natural arithmetic shortcuts: a numeral,
+# zero, a successor, or an application of a native binary operator or power.
+@inline function natish(e::ExportEnv, r::Rec)::Bool
+    k = r.kind
+    if k == KNAT || k == KBIGNAT
+        return true
+    end
+    if k == KCONST
+        return r.a == e.nat[2]
+    end
+    if !(k == KAPP)
+        return false
+    end
+    h = rec(e, Value(r.a))
+    if !(h.kind == KCONST)
+        return false
+    end
+    return h.a == e.nat[3] || (r.count == 2 && haskey(e.native, h.a))
+end
 function closednat(e::ExportEnv, t::Value, s::Value)::Int
+    if !(natish(e, rec(e, t)) || natish(e, rec(e, s)))
+        return -1
+    end
     if (isopen(e, t) || isopen(e, s))
         return -1
     end
@@ -878,10 +853,10 @@ function closednat(e::ExportEnv, t::Value, s::Value)::Int
     end
     tv = reducenat(e, t)
     if !(isnone(tv))
-        return answer(defeqcore(e, tv, s))
+        return answer(defeqquickcore(e, tv, s))
     end
     sv = reducenat(e, s)
-    return isnone(sv) ? -1 : answer(defeqcore(e, t, sv))
+    return isnone(sv) ? -1 : answer(defeqquickcore(e, t, sv))
 end
 
 function eta(e::ExportEnv, t::Value, s::Value)::Bool
@@ -898,14 +873,12 @@ function eta(e::ExportEnv, t::Value, s::Value)::Bool
     return etabody(e, t, s, p)
 end
 function etabody(e::ExportEnv, t::Value, s::Value, p::Value)::Bool
-    td = @force(e, binderdom(e, t))
-    pd = binderdom(e, p)
+    td, pd = @binderdom(e, t), @binderdom(e, p)
     if !(td == pd || @defeq(e, td, pd))
         return false
     end
     depth = e.depth
-    x = binderlocal(e, pd)
-    e.depth += 1
+    x = openbinder!(e, pd)
     r = @defeq(e, enter(e, t, x), applyval(e, s, x))
     e.depth = depth
     return r
@@ -944,15 +917,68 @@ function etastructfields(e::ExportEnv, t::Value, s::Value, family, np, nf)::Bool
 end
 function stringexpand(e::ExportEnv, t::Value, s::Value)::Int
     if isstring(e, t) && !isstring(e, s)
-        return answer(defeqcore(e, expandstring(e, literal(e, t)), s))
+        return answer(defeqquickcore(e, expandstring(e, literal(e, t)), s))
     end
     if isstring(e, s) && !isstring(e, t)
-        return answer(defeqcore(e, t, expandstring(e, literal(e, s))))
+        return answer(defeqquickcore(e, t, expandstring(e, literal(e, s))))
     end
     return -1
 end
+# The result type node of a declaration after `count` leading binders, or zero
+# when the declaration has fewer.
+function resultnode(e::ExportEnv, ty::Int32, count::Integer)::Int32
+    id = ty
+    for _ in 1:count
+        n = e.nodes[id]
+        if !(n.tag == Pi)
+            return 0
+        end
+        id = n.b
+    end
+    return id
+end
+# Whether result type node `id` cannot reduce to a fieldless structure type:
+# its head is a sort, a function type, or an inductive family or axiom that
+# does not unfold.
+function nonunitresult(e::ExportEnv, id::Int32)::Bool
+    n = e.nodes[id]
+    if n.tag == Pi || n.tag == SortTerm
+        return true
+    end
+    while n.tag == App
+        n = e.nodes[n.a]
+    end
+    if !(n.tag == ConstTerm)
+        return false
+    end
+    name = n.a
+    st = get(e.structures, name, nothing)
+    if !isnothing(st) && structlike(st) && st.nfields == 0
+        return false
+    end
+    d = get(e.declarations, name, nothing)
+    return !isnothing(d) && (haskey(e.families, name) || d.body == 0)
+end
+# Whether `t`, an application of a constant, can have a type whose head is a
+# structure without fields, judged from the head's declared result type.
+# Renovated exports also count function types and structures with fields.
+function couldbeunitlike(e::ExportEnv, rt::Rec)::Bool
+    if e.renovation || rt.kind != KAPP
+        return true
+    end
+    hr = rec(e, Value(rt.a))
+    d = hr.kind == KCONST ? get(e.declarations, hr.a, nothing) : nothing
+    if isnothing(d)
+        return true
+    end
+    id = resultnode(e, d.ty, rt.count)
+    return iszero(id) || !nonunitresult(e, id)
+end
 # Values of a structure type without fields are all equal.
 function unitlike(e::ExportEnv, t::Value, s::Value)::Bool
+    if !couldbeunitlike(e, rec(e, t))
+        return false
+    end
     tt = whnf(e, valuetype(e, t))
     if e.renovation
         return unitliketype(e, tt) && @defeq(e, tt, valuetype(e, s))
@@ -1051,10 +1077,10 @@ function partialeta(e, t, s)::Bool
     if !(@defeq(e, dom, binderdom(e, b)))
         return false
     end
-    x = binderlocal(e, dom)
-    e.depth += 1
+    depth = e.depth
+    x = openbinder!(e, dom)
     result = @defeq(e, applyval(e, t, x), applyval(e, s, x))
-    e.depth -= 1
+    e.depth = depth
     return result
 end
 
@@ -1067,6 +1093,6 @@ function positivepower(e, v)
     if !(isconst(e, h) && get(e.native, constname(e, h), :none) == :pow)
         return false
     end
-    base = numberhead(e, force(e, argument(e, v, 1)))
+    base = numberhead(e, argument(e, v, 1))
     return !isnothing(base) && base > 0
 end

@@ -53,22 +53,21 @@ end
 
 # The low two bits of n.packed count prefix uses. Incrementing 0 or 1
 # cannot carry into the support bits. Only the importer writes this array.
+# Write only the packed field of this validated index in the isbits array.
 @inline function recordprefix!(e, f, n)
     if n.tag == App && usecount(n) < 2
-        @inbounds e.nodes[f] = Node(n.tag, n.flags, n.packed + UInt16(1), n.a, n.b, n.c)
+        field = Ptr{UInt16}(pointer(e.nodes, f) + fieldoffset(Node, 3))
+        unsafe_store!(field, n.packed + UInt16(1))
     end
     return nothing
 end
 
-# Positive codes are one-based bound indices. Open applications use -1
-# or -2 for the two substitution modes. For every other operand, keep
-# CLOSED and LEVELDEP in their original bit positions in the range -8:-5.
+# Positive codes are one-based bound indices. For every other operand, keep
+# CLOSED and LEVELDEP in their bit positions in the range -8:-5.
 const CACHED_OPERAND = Int32(-8)
 @inline function operandcode(n::Node)::Int32
     if n.tag == Bound
         return n.a + Int32(1)
-    elseif n.tag == App && !isclosed(n)
-        return leveldependent(n) ? Int32(-1) : Int32(-2)
     end
     return CACHED_OPERAND | Int32(n.flags & (CLOSED | LEVELDEP))
 end
@@ -145,10 +144,12 @@ function addnode!(e::ExportEnv, id, n)
     if n.tag == App
         facts = applicationfacts!(e, n.a, n.b)
         appendid!(e.nodes, e.termids, id, withflags(applicationnode(e, n.a, n.b), facts))
-        return
+    else
+        facts = pushfacts!(e, nodefacts(e, n))
+        appendid!(e.nodes, e.termids, id, withflags(n, facts))
     end
-    facts = pushfacts!(e, nodefacts(e, n))
-    return appendid!(e.nodes, e.termids, id, withflags(n, facts))
+    addcopies!(e)
+    return nothing
 end
 function decodeconst(e::ExportEnv, d)
     us = Int32[level(e, x) for x in d["us"]]
@@ -234,7 +235,7 @@ function addnamerecord!(e::ExportEnv, r)
     return addname!(e, r["in"], d["pre"], part)
 end
 
-function record!(f, e, r)
+function storekey!(f, e, r)
     return if haskey(r, "ie")
         addnode!(e, r["ie"], decodeexpr(e, r))
     elseif haskey(r, "in")
@@ -275,7 +276,7 @@ end
     try
         if !GC.@preserve(buf, fastdeclaration!(f, e, pointer(buf), p))
             text = GC.@preserve buf unsafe_string(pointer(buf, p), stop - p)
-            record!(f, e, exportobject(readjson(text)))
+            storekey!(f, e, exportobject(readjson(text)))
         end
     catch err
         converted = located(err, line)
@@ -291,12 +292,11 @@ function importblock!(f::F, e::ExportEnv, buf::Vector{UInt8}, last::Int, line::I
     base = pointer(buf)
     p = 1
     GC.@preserve buf while p <= last
-        if load64(base + p - 1) == T_APP.words[1]
-            p, n = apprun!(e, base, p, last)
-            line += n
-            if n > 0
-                continue
-            end
+        q, n = fastrun!(e, base, p, last)
+        p = q
+        line += n
+        if p > last
+            break
         end
         line += 1
         q = fastrecord!(e, base, p)
@@ -393,14 +393,25 @@ function readheader!(io::IO)
     end
 end
 
-# Bound the reservation even for sparse input.
-function reserveexpressions!(e::ExportEnv, size::Integer, io::IO)
-    cap = io isa IOStream ? 1 << 27 : 1 << 23
-    hint = clamp(size ÷ 56, 0, cap)
-    sizehint!(e.nodes, hint)
-    return sizehint!(e.masks, hint)
+# Reserve the name pool from the file size; typical exports spend about one
+# name record per 1.6 KiB. The cap bounds memory on large files.
+function reservenames!(p::NamePool, size::Integer)
+    n = clamp(size ÷ 1600, 0, 1 << 22)
+    if n == 0
+        return nothing
+    end
+    sizehint!(p.parents, n + 1)
+    sizehint!(p.labels, n + 1)
+    sizehint!(p.lengths, n + 1)
+    if 10 * n + 64 > length(p.bytes)
+        resize!(p.bytes, 10 * n + 64)
+    end
+    cap = nextpow(2, 2 * n + 1)
+    if cap > length(p.slots)
+        p.slots = zeros(UInt64, cap)
+    end
+    return nothing
 end
-
 function exportsize(io::IO)
     if io isa IOStream
         info = stat(io)
@@ -418,7 +429,7 @@ function readexport(f::F, io::IO) where {F}
         reject("empty export")
     end
     e.renovation = readheader!(io)
-    reserveexpressions!(e, size, io)
+    reservenames!(e.parts, size)
     importblocks!(f, e, io, 1)
     if !(isempty(e.deferred))
         decline(e.deferred)

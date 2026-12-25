@@ -20,7 +20,7 @@ end
 
 # Whether `ty` is headed by a datatype being declared or by a checked inductive.
 function nestedhead(e::ExportEnv, ty::Value, ids)::Bool
-    hd = headval(e, force(e, ty))
+    hd = headval(e, ty)
     return isconst(e, hd) && (constname(e, hd) in ids || haskey(e.families, constname(e, hd)))
 end
 
@@ -183,10 +183,10 @@ end
 # Generate one motive and its minor premises for every distinct
 # container specialization reached from the outer constructors. The container
 # telescope comes from an already checked inductive in the environment.
-function inductivegroup!(e::ExportEnv, d)
-    types = d["types"]
+function inductivegroup!(e::ExportEnv, d::Dict{String, Any})
+    types = Dict{String, Any}[t for t in d["types"]::Vector{Any}]
     ids = Int32[name(e, t["name"]) for t in types]
-    if !(!isempty(ids) && allunique(ids))
+    if !(!isempty(ids) && distinct(ids))
         reject("invalid mutual inductive names")
     end
     t = first(types)
@@ -256,7 +256,7 @@ function groupfeatures(c, nonzero, zero)
 end
 
 function nestedfamily(e, t, j, s, c)
-    if !(names(e, t["all"]) == c.ids && t["numParams"] == c.np && t["numNested"] == c.naux)
+    if !(names(e, t["all"]) == c.ids && matches(t["numParams"], Int(c.np)) && matches(t["numNested"], Int(c.naux)))
         reject("inconsistent mutual inductive group")
     end
     fid, fd, fs = j == 1 ? (c.id, c.decl, s) : inddecl(e, t)
@@ -276,15 +276,16 @@ end
 
 function nestedconstructors(e, d, c, ctorlists)
     metadata = Dict{Int32, Tuple{Declaration, Int}}()
+    given = d["ctors"]::Vector{Any}
     offset = 0
     for (fid, ctors) in zip(c.ids, ctorlists), (i, cid) in enumerate(ctors)
         offset += 1
-        if !(offset <= length(d["ctors"]))
+        if !(offset <= length(given))
             reject("missing mutual or nested constructor")
         end
-        nestedconstructor!(e, d["ctors"][offset], c, fid, cid, i, metadata)
+        nestedconstructor!(e, given[offset]::Dict{String, Any}, c, fid, cid, i, metadata)
     end
-    if !(offset == length(d["ctors"]))
+    if !(offset == length(given))
         reject("extra mutual or nested constructor")
     end
     return metadata
@@ -295,15 +296,15 @@ function nestedconstructor!(e, ctor, c, fid, cid, i, metadata)
     if !(
             cd.paramsid == c.decl.paramsid &&
                 name(e, ctor["induct"]) == fid &&
-                ctor["numParams"] == c.np &&
-                ctor["cidx"] == i - 1 &&
+                matches(ctor["numParams"], Int(c.np)) &&
+                matches(ctor["cidx"], i - 1) &&
                 actual == cid &&
                 !haskey(metadata, cid)
         )
         reject("incorrect mutual or nested constructor metadata")
     end
     sortof(e, cd.ty, cs)
-    return metadata[cid] = (cd, nat(ctor["numFields"]))
+    return metadata[cid] = (cd, Int(nat(ctor["numFields"])))
 end
 
 function nestedminors!(e, c, g, metadata)
@@ -356,10 +357,10 @@ function checkgroupflags(e, c, minors)
     isrec = any(spec -> !isempty(spec.recursive), specs)
     reflexive = any(spec -> spec.reflexive, specs)
     for t in c.types
-        if !(t["isRec"] == isrec)
+        if !matches(t["isRec"], isrec)
             reject("incorrect recursive flag")
         end
-        if !e.renovation && !(t["isReflexive"] == reflexive)
+        if !e.renovation && !matches(t["isReflexive"], reflexive)
             reject("incorrect reflexive flag")
         end
     end
@@ -368,16 +369,18 @@ end
 
 function nestedrecursors!(e, d, c, g, minors)
     recnames = nestedrecnames(e, d, c, g)
-    recs = Dict(name(e, r["name"]) => r for r in d["recs"])
-    if !(all(haskey(recs, r) for r in recnames))
+    given = Dict{String, Any}[r for r in d["recs"]::Vector{Any}]
+    ids = Int32[name(e, r["name"]) for r in given]
+    if !(all(in(ids), recnames))
         reject("nested recursor names mismatch")
     end
+    recs = Dict{String, Any}[given[findfirst(==(rid), ids)] for rid in recnames]
     total = sum(length, minors)
     for (i, rid) in enumerate(recnames)
-        checknestedrecursor!(e, recs[rid], rid, i, c, g, minors, total)
+        checknestedrecursor!(e, recs[i], rid, i, c, g, minors, total)
     end
     for (i, rid) in enumerate(recnames)
-        nestedrules!(e, recs[rid], rid, i, c, g, minors, total, recnames)
+        nestedrules!(e, recs[i], rid, i, c, g, minors, total, recnames)
     end
     return
 end
@@ -389,7 +392,7 @@ function nestedrecnames(e, d, c, g)
     if any(r -> haskey(e.declarations, r), recnames)
         reject("nested recursor name already declared")
     end
-    if !(all(!iszero, recnames) && length(d["recs"]) == nm)
+    if !(all(!iszero, recnames) && length(d["recs"]::Vector{Any}) == nm)
         decline("incomplete nested recursor group")
     end
     return recnames
@@ -419,11 +422,11 @@ function checknestedmetadata(e, r, rd, i, c, g, total)
     ok =
         validlevels &&
         names(e, r["all"]) == c.ids &&
-        r["numParams"] == c.np &&
-        r["numIndices"] == length(g.indices[i]) &&
-        r["numMotives"] == length(g.families) &&
-        r["numMinors"] == total &&
-        r["k"] == false
+        matches(r["numParams"], Int(c.np)) &&
+        matches(r["numIndices"], length(g.indices[i])) &&
+        matches(r["numMotives"], length(g.families)) &&
+        matches(r["numMinors"], total) &&
+        matches(r["k"], false)
     if !ok
         reject("incorrect nested recursor metadata")
     end
@@ -482,17 +485,16 @@ end
 
 function nestedrules!(e, r, rid, i, c, g, minors, total, recnames)
     rd = e.declarations[rid]
-    enterparams!(e, declparams(e, rd))
-    levels = paramlevels(e, e.params)
-    rs = scope(e, e.paramsid, levelsid(e, levels))
+    levels = paramlevels(e, declparams(e, rd))
+    rs = scope(e, rd.paramsid, levelsid(e, levels))
     nm = length(g.families)
     rest, _ = telescope(e, openparams(e, evaluate(e, rd.ty, rs), c.outer), nm + total, c.fresh)
     prefix = Value[c.outer; rest]
     recvals = [applied(e, mkconst(e, n, levels), prefix) for n in recnames]
     rules = Dict{Int32, ComputationRule}()
     offset = c.np + nm + sum(length, @view(minors[1:(i - 1)]); init = 0)
-    for rule in r["rules"]
-        nestedrule!(e, rule, rs, g.ctorlists[i], minors[i], prefix, recvals, offset, rules)
+    for rule in r["rules"]::Vector{Any}
+        nestedrule!(e, rule, rs, rd.ty, g.ctorlists[i], minors[i], prefix, recvals, offset, rules)
     end
     expected = (e.renovation && g.proprec) ? 0 : length(g.ctorlists[i])
     if length(rules) != expected
@@ -501,22 +503,54 @@ function nestedrules!(e, r, rid, i, c, g, minors, total, recnames)
     return e.recursors[rid] = RecInfo(c.np, nm, length(g.indices[i]), total, false, rules)
 end
 
-function nestedrule!(e, rule, rs, ctors, minors, prefix, recvals, offset, rules)
+function nestedrule!(e, rule::Dict{String, Any}, rs, rty, ctors, minors, prefix, recvals, offset, rules)
     cid = name(e, rule["ctor"])
     j = nestedruleindex(cid, ctors, rules)
     spec = minors[j]
-    if !(length(spec.fields) == rule["nfields"])
+    if !matches(rule["nfields"], length(spec.fields))
         reject("incorrect nested rule field count")
     end
     rhs = term(e, rule["rhs"])
     infer(e, rhs, rs)
-    body = evaluate(e, rhs, rs)
-    for x in Iterators.flatten((prefix, spec.fields))
-        body = peel(e, body, x; pi = false)
-    end
+    body = nestedrulepeeled(e, rhs, rs, rty, prefix, spec.fields)
     nestedrulebody(e, spec, prefix[offset + j], recvals, body)
     direct = isempty(spec.recursive) ? Int[] : nothing
     return rules[cid] = ComputationRule(length(spec.fields), rhs, spec.ctorparams, offset + j, direct)
+end
+
+# Apply the prefix and fields to the rule's lambdas, or peel the evaluated term when their syntax is not
+# the expected recursor and constructor domains.
+function nestedrulepeeled(e, rhs, rs, rty, prefix, fields)
+    body = nestedrulevalue(e, rhs, rs, rty, prefix, fields)
+    if !isnothing(body)
+        return body
+    end
+    body = evaluate(e, rhs, rs)
+    for x in Iterators.flatten((prefix, fields))
+        body = peel(e, body, x; pi = false)
+    end
+    return body
+end
+
+# The body of a rule whose lambdas are the expected recursor domains and constructor fields, or nothing.
+function nestedrulevalue(e, rhs::Int32, rs, rty::Int32, prefix, fields)
+    budget = Ref(1 << 12)
+    env = EMPTY
+    for x in prefix
+        lam, pi = termnode(e, rhs), termnode(e, rty)
+        if !(lam.tag == Lam && pi.tag == Pi && sameclosed(e, lam.a, pi.a, budget))
+            return nothing
+        end
+        env = pushenv(e, env, x); rhs, rty = lam.b, pi.b
+    end
+    for x in fields
+        lam = termnode(e, rhs)
+        if !(lam.tag == Lam && rigid(e, evaluate(e, lam.a, env, rs.sub), vartype(e, x)))
+            return nothing
+        end
+        env = pushenv(e, env, x); rhs = lam.b
+    end
+    return evaluate(e, rhs, env, rs.sub)
 end
 
 function nestedruleindex(cid, ctors, rules)
@@ -581,7 +615,6 @@ end
 # Container specializations may depend on family parameters and locally bound
 # variables. Constructor fields cannot escape into an auxiliary motive.
 function containerparameter(e::ExportEnv, v, allowed, families, ids)
-    v = force(e, v)
     head = headval(e, v)
     if isconst(e, head)
         i = findfirst(==(constname(e, head)), ids)
@@ -603,7 +636,7 @@ end
 # In both a Pi and a lambda, check the domain without recursive occurrences
 # before opening the body with a fresh local allowed only under this binder.
 function containerbinder(e::ExportEnv, v, allowed, families, ids)
-    dom = force(e, binderdom(e, v))
+    dom = binderdom(e, v)
     if any(id -> mentions(e, dom, id), ids)
         return false
     end
